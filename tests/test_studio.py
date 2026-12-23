@@ -63,6 +63,8 @@ class TestStudioServer(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("text/html", hdr.get("Content-Type", ""))
         self.assertIn("Lightyear Moment Studio", body.decode("utf-8"))
+        self.assertIn("anchorLat", body.decode("utf-8"))
+        self.assertIn("anchorLon", body.decode("utf-8"))
         code, body, _ = self._get("/api/health")
         self.assertEqual(code, 200)
         d = json.loads(body)
@@ -93,6 +95,24 @@ class TestStudioServer(unittest.TestCase):
         self.assertEqual(code, 400)
         code, _, _ = self._get("/api/jobs/does-not-exist")
         self.assertEqual(code, 404)
+        # anniversary auto selection requires both coordinates
+        code, d = self._post("/api/jobs", {
+            "mode": "anniversary", "pulsar": "auto", "anchor_time": "2024-10-17T16:08:40Z",
+            "count": 8, "format": "decimal", "offline": True,
+        })
+        self.assertEqual(code, 400)
+        self.assertIn("纬度", d["error"])
+        code, d = self._post("/api/jobs", {
+            "mode": "anniversary", "pulsar": "auto", "anchor_time": "2024-10-17T16:08:40Z",
+            "count": 8, "format": "decimal", "lat": 23.4,
+        })
+        self.assertEqual(code, 400)
+        code, d = self._post("/api/jobs", {
+            "mode": "anniversary", "pulsar": "auto", "anchor_time": "2024-10-17T16:08:40Z",
+            "count": 8, "format": "decimal", "lat": 123.0, "lon": 113.0,
+        })
+        self.assertEqual(code, 400)
+        self.assertIn("纬度", d["error"])
 
     def test_end_to_end_generate_job_and_file_endpoints(self):
         # offline=True so the test exercises the auto job flow without network.
@@ -158,6 +178,53 @@ class TestStudioServer(unittest.TestCase):
         self.assertEqual(rec["status"], "completed", rec.get("error"))
         self.assertEqual(rec["result"]["honesty"]["anchor_mode"], "observed_window")
         self.assertFalse(rec["result"]["honesty"]["phase_extrapolated"])
+
+    def test_anniversary_auto_selection_uses_observer_coordinates(self):
+        # At this anchor and Guangzhou coordinates, J0437-4715 is highest among
+        # the registered real sources; the job must use the supplied coordinates.
+        code, d = self._post("/api/jobs", {
+            "mode": "anniversary", "pulsar": "auto",
+            "anchor_time": "2024-10-17T16:08:40Z", "count": 8,
+            "format": "decimal", "offline": True,
+            "lat": 23.417, "lon": 113.089,
+        })
+        self.assertEqual(code, 202, d)
+        job_id = d["job_id"]
+        rec = None
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            _, body, _ = self._get(f"/api/jobs/{job_id}")
+            rec = json.loads(body)
+            if rec["status"] in ("completed", "error"):
+                break
+            time.sleep(0.15)
+        self.assertEqual(rec["status"], "completed", rec.get("error"))
+        self.assertEqual(rec["result"]["pulsar"]["selected"], "J0437-4715")
+        self.assertEqual(rec["result"]["pulsar"]["selection_note"],
+                         "auto_highest_altitude_among_registered_real_sources")
+        self.assertEqual(rec["result"]["honesty"]["anchor_mode"], "observed_window")
+        self.assertEqual(rec["params"]["lat"], 23.417)
+        self.assertEqual(rec["params"]["lon"], 113.089)
+
+        # A different anchor where J1022+1001 is highest must switch selection.
+        code, d = self._post("/api/jobs", {
+            "mode": "anniversary", "pulsar": "auto",
+            "anchor_time": "2024-10-13T23:33:30Z", "count": 8,
+            "format": "decimal", "offline": True,
+            "lat": 23.417, "lon": 113.089,
+        })
+        self.assertEqual(code, 202, d)
+        job_id = d["job_id"]
+        rec = None
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            _, body, _ = self._get(f"/api/jobs/{job_id}")
+            rec = json.loads(body)
+            if rec["status"] in ("completed", "error"):
+                break
+            time.sleep(0.15)
+        self.assertEqual(rec["status"], "completed", rec.get("error"))
+        self.assertEqual(rec["result"]["pulsar"]["selected"], "J1022+1001")
 
 
 if __name__ == "__main__":

@@ -141,8 +141,19 @@ class JobManager:
             raise ValueError("最大下载大小必须在 0 到 4096 MiB 之间")
         lat = raw.get("lat")
         lon = raw.get("lon")
-        lat = float(lat) if lat not in (None, "") else None
-        lon = float(lon) if lon not in (None, "") else None
+        try:
+            lat = float(lat) if lat not in (None, "") else None
+            lon = float(lon) if lon not in (None, "") else None
+        except (TypeError, ValueError) as exc:
+            raise ValueError("观测点纬度和经度必须是数字") from exc
+        if (lat is None) != (lon is None):
+            raise ValueError("观测点纬度和经度需要同时填写，或同时留空")
+        if lat is not None and not (-90.0 <= lat <= 90.0):
+            raise ValueError("纬度必须在 -90 到 90 度之间（北纬为正）")
+        if lon is not None and not (-180.0 <= lon <= 180.0):
+            raise ValueError("经度必须在 -180 到 180 度之间（东经为正）")
+        if mode == "anniversary" and pulsar.lower() == "auto" and (lat is None or lon is None):
+            raise ValueError("纪念时刻的自动选星需要填写观测点纬度和经度；不填时请手动选择脉冲星")
         return {
             "mode": mode,
             "pulsar": pulsar,

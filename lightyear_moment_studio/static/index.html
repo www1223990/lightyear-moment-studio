@@ -151,13 +151,25 @@
           <select id="pulsar" name="pulsar">
             <option value="auto">自动选择（默认主真实源）</option>
           </select>
-          <div class="hint">主流程联网查找 CSIRO DAP；已验证缓存和本地文件只作辅助后备。</div>
+          <div class="hint">主流程联网查找 CSIRO DAP；已验证缓存和本地文件只作辅助后备。纪念模式的自动选星会按经纬度计算高度角（不是距离）。</div>
         </div>
 
-        <div class="field" id="timeField" style="display:none">
+        <div class="field full" id="timeField" style="display:none">
           <label for="anchorLocal">纪念时刻（按本机时区 → 自动转为 UTC）</label>
           <input id="anchorLocal" type="datetime-local" step="1">
           <div class="hint">时间落在真实观测覆盖内标为 observed_window；覆盖窗外默认拒绝，只有勾选允许相位外推才会生成并明确标注 phase_extrapolated。</div>
+        </div>
+
+        <div class="field anniversary-only" id="latField" style="display:none">
+          <label for="anchorLat">观测点纬度（°，北纬为正）</label>
+          <input id="anchorLat" type="number" step="any" min="-90" max="90" placeholder="例如 23.42">
+          <div class="hint">纪念模式“自动选择”按此坐标计算锚点时刻的脉冲星高度角（不是物理距离），并只从已登记真实源中选高度角最高者。</div>
+        </div>
+
+        <div class="field anniversary-only" id="lonField" style="display:none">
+          <label for="anchorLon">观测点经度（°，东经为正）</label>
+          <input id="anchorLon" type="number" step="any" min="-180" max="180" placeholder="例如 113.09">
+          <div class="hint">西经为负；仅用于本地选星并写入 provenance。自动选星时纬度和经度必须同时填写。</div>
         </div>
 
         <div class="field">
@@ -253,7 +265,8 @@
 (function () {
   const $ = (id) => document.getElementById(id);
   const modeEl = $("mode"), pulsarEl = $("pulsar"), timeField = $("timeField"),
-        anchorEl = $("anchorLocal"), countEl = $("count"), formatEl = $("format"),
+        anchorEl = $("anchorLocal"), latEl = $("anchorLat"), lonEl = $("anchorLon"),
+        anniversaryFields = document.querySelectorAll(".anniversary-only"), countEl = $("count"), formatEl = $("format"),
         rangeMinField = $("rangeMinField"), rangeMaxField = $("rangeMaxField"),
         rangeMinEl = $("rangeMin"), rangeMaxEl = $("rangeMax"),
         startIndexEl = $("startIndex"), outputDirEl = $("outputDir"), cacheDirEl = $("cacheDir"),
@@ -308,6 +321,7 @@
   function syncVisibility() {
     const isAnn = modeEl.value === "anniversary";
     timeField.style.display = isAnn ? "flex" : "none";
+    anniversaryFields.forEach(el => { el.style.display = isAnn ? "flex" : "none"; });
     if (isAnn) {
       formatEl.value = "decimal";
       formatEl.disabled = true;
@@ -461,6 +475,26 @@
       const d = new Date(anchorEl.value);
       if (isNaN(d.getTime())) { showError("纪念时刻格式无效。"); return; }
       payload.anchor_time = d.toISOString();
+      const latRaw = latEl.value.trim(), lonRaw = lonEl.value.trim();
+      const hasLat = latRaw !== "", hasLon = lonRaw !== "";
+      if (hasLat !== hasLon) {
+        showError("观测点纬度和经度需要同时填写，或同时留空。");
+        return;
+      }
+      if (hasLat) {
+        const lat = Number(latRaw), lon = Number(lonRaw);
+        if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+          showError("纬度必须是 -90 到 90 之间的数字（北纬为正）。"); return;
+        }
+        if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
+          showError("经度必须是 -180 到 180 之间的数字（东经为正）。"); return;
+        }
+        payload.lat = lat;
+        payload.lon = lon;
+      } else if (payload.pulsar === "auto") {
+        showError("纪念时刻使用“自动选择”时，需要填写观测点纬度和经度；不填请手动选择一颗脉冲星。");
+        return;
+      }
     }
     if (fmt === "range") {
       payload.range_min = Number(rangeMinEl.value);
