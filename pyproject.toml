@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lightyear-moment-studio"
+version = "0.1.0"
+description = "光年一瞬 / Lightyear Moment local Web UI — simple parameter form over the core auto job runner"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Lightyear Moment Contributors" }]
+dependencies = [
+  "lightyear-moment>=1.0.0,<2",
+]
+
+[project.optional-dependencies]
+dev = ["build>=1.2"]
+
+[project.scripts]
+lightyear-moment-studio = "lightyear_moment_studio.app:main"
+
+[tool.setuptools.packages.find]
+include = ["lightyear_moment_studio*"]
+
+[tool.setuptools.package-data]
+lightyear_moment_studio = ["static/*.html"]

@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>光年一瞬 · Lightyear Moment Studio</title>
+<style>
+  :root {
+    --bg: #0b1020;
+    --panel: #121a30;
+    --panel-2: #182240;
+    --line: #263357;
+    --text: #e8edff;
+    --muted: #96a3c7;
+    --accent: #7aa2ff;
+    --accent-2: #8ef0d0;
+    --warn: #ffcf7a;
+    --danger: #ff8f9c;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(1100px 600px at 15% -10%, #1b2a5a 0%, transparent 60%),
+                radial-gradient(900px 500px at 110% 10%, #1b3a46 0%, transparent 55%),
+                var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    line-height: 1.55;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 34px 20px 60px; }
+  header { margin-bottom: 24px; }
+  .brand { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 28px; margin: 0; letter-spacing: 0.5px; }
+  .en { color: var(--muted); font-size: 14px; letter-spacing: 1px; }
+  .soul { color: #c9d5ff; margin: 10px 0 0; font-size: 14px; }
+  .pill { display: inline-block; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 12px; }
+  .card {
+    background: linear-gradient(180deg, rgba(24,34,64,0.92), rgba(18,26,48,0.92));
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 20px;
+    margin-top: 18px;
+    box-shadow: 0 18px 50px rgba(0,0,0,0.25);
+  }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 18px; }
+  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+  .field { display: flex; flex-direction: column; gap: 6px; }
+  .field.full { grid-column: 1 / -1; }
+  label { font-size: 13px; color: #c4cff0; }
+  .hint { font-size: 12px; color: var(--muted); }
+  input, select {
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: #0e1528;
+    color: var(--text);
+    font-size: 14px;
+    outline: none;
+  }
+  input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(122,162,255,0.16); }
+  input[type=checkbox] { width: auto; margin-right: 8px; }
+  .check { display: flex; align-items: center; font-size: 13px; color: #c4cff0; padding-top: 4px; }
+  .actions { display: flex; align-items: center; gap: 12px; margin-top: 18px; flex-wrap: wrap; }
+  button {
+    border: 0;
+    border-radius: 11px;
+    padding: 11px 20px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    background: linear-gradient(135deg, #6f96ff, #6fd7c2);
+    color: #071022;
+    transition: transform .12s ease, filter .12s ease;
+  }
+  button:hover { filter: brightness(1.06); }
+  button:active { transform: translateY(1px); }
+  button:disabled { filter: grayscale(.5) brightness(.75); cursor: not-allowed; }
+  button.ghost {
+    background: transparent;
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-weight: 500;
+  }
+  details { border-top: 1px dashed var(--line); margin-top: 18px; padding-top: 14px; }
+  summary { cursor: pointer; color: #c4cff0; font-size: 13px; user-select: none; }
+  .progress-card { display: none; }
+  .bar { height: 10px; background: #0d1426; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; margin-top: 10px; }
+  .bar > div { height: 100%; width: 0%; background: linear-gradient(90deg, #6f96ff, #6fd7c2); transition: width .3s ease; }
+  .status-line { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: #c4d0f2; }
+  .stage { color: var(--muted); font-size: 12px; margin-top: 8px; min-height: 18px; word-break: break-word; }
+  .result-card { display: none; }
+  .badges { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line); background: #0e1528; color: #c4cff0; }
+  .badge.ok { border-color: rgba(142,240,208,.5); color: var(--accent-2); }
+  .badge.warn { border-color: rgba(255,207,122,.55); color: var(--warn); }
+  .badge.err { border-color: rgba(255,143,156,.5); color: var(--danger); }
+  .pathbox { display: flex; gap: 8px; margin: 10px 0 6px; flex-wrap: wrap; }
+  .pathbox input { flex: 1; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+  .files { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 10px; margin-top: 12px; }
+  @media (max-width: 720px) { .files { grid-template-columns: 1fr; } }
+  .file { display: block; text-decoration: none; color: var(--text); background: #0e1528; border: 1px solid var(--line); border-radius: 11px; padding: 12px; }
+  .file:hover { border-color: var(--accent); }
+  .file b { display: block; font-size: 13px; }
+  .file span { font-size: 11px; color: var(--muted); word-break: break-all; }
+  pre {
+    white-space: pre-wrap;
+    word-break: break-all;
+    background: #0a1020;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    padding: 12px;
+    max-height: 260px;
+    overflow: auto;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 13px;
+    color: #d8e3ff;
+  }
+  .notice { font-size: 12px; color: var(--muted); margin-top: 12px; }
+  .errorbox { display: none; border: 1px solid rgba(255,143,156,.55); background: rgba(255,143,156,.08); color: #ffd7dc; border-radius: 11px; padding: 12px; margin-top: 12px; white-space: pre-wrap; word-break: break-word; font-size: 13px; }
+  .warningbox { display: none; border: 1px solid rgba(255,207,122,.55); background: rgba(255,207,122,.08); color: #ffe6bb; border-radius: 11px; padding: 12px; margin-top: 10px; font-size: 13px; }
+  .footer { color: var(--muted); font-size: 12px; margin-top: 24px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <h1>光年一瞬</h1>
+      <span class="en">Lightyear Moment Studio</span>
+      <span class="pill">本地 Web UI · 联网优先</span>
+    </div>
+    <p class="soul">“尽管宇宙有 138 亿年，尽管脉冲星向我们发射了无数次信号，但是唯有那一次跨过数亿光年，见证了我们相遇。”</p>
+  </header>
+
+  <section class="card">
+    <form id="jobForm" autocomplete="off">
+      <div class="grid">
+        <div class="field">
+          <label for="mode">生成模式</label>
+          <select id="mode" name="mode">
+            <option value="generate">普通生成（直接从真实观测生成随机数字）</option>
+            <option value="anniversary">纪念时刻（按时间锚点生成）</option>
+          </select>
+          <div class="hint">普通生成默认使用在线查找到的真实脉冲星原始观测。</div>
+        </div>
+        <div class="field">
+          <label for="pulsar">脉冲星</label>
+          <select id="pulsar" name="pulsar">
+            <option value="auto">自动选择（默认主真实源）</option>
+          </select>
+          <div class="hint">主流程联网查找 CSIRO DAP；已验证缓存和本地文件只作辅助后备。</div>
+        </div>
+
+        <div class="field" id="timeField" style="display:none">
+          <label for="anchorLocal">纪念时刻（按本机时区 → 自动转为 UTC）</label>
+          <input id="anchorLocal" type="datetime-local" step="1">
+          <div class="hint">时间落在真实观测覆盖内标为 observed_window；覆盖窗外默认拒绝，只有勾选允许相位外推才会生成并明确标注 phase_extrapolated。</div>
+        </div>
+
+        <div class="field">
+          <label for="count">生成位数 / 数量</label>
+          <input id="count" type="number" min="1" max="1000000" value="100">
+        </div>
+
+        <div class="field">
+          <label for="format">输出格式</label>
+          <select id="format" name="format">
+            <option value="decimal">十进制数字（0-9）</option>
+            <option value="dice">骰子（1-6）</option>
+            <option value="range">任意整数区间</option>
+          </select>
+        </div>
+
+        <div class="field" id="rangeMinField" style="display:none">
+          <label for="rangeMin">区间下限</label>
+          <input id="rangeMin" type="number" value="1">
+        </div>
+        <div class="field" id="rangeMaxField" style="display:none">
+          <label for="rangeMax">区间上限</label>
+          <input id="rangeMax" type="number" value="100">
+        </div>
+      </div>
+
+      <details>
+        <summary>高级选项（可选）</summary>
+        <div class="grid" style="margin-top:14px">
+          <div class="field">
+            <label for="startIndex">起始位（从 1 开始）</label>
+            <input id="startIndex" type="number" min="1" value="1">
+          </div>
+          <div class="field">
+            <label for="outputDir">输出文件夹（留空用默认）</label>
+            <input id="outputDir" type="text" placeholder="加载默认路径中...">
+          </div>
+          <div class="field">
+            <label for="cacheDir">下载缓存文件夹（留空用默认）</label>
+            <input id="cacheDir" type="text" placeholder="加载默认路径中...">
+          </div>
+          <div class="field">
+            <label for="maxDownloadMb">最大自动下载大小（MiB）</label>
+            <input id="maxDownloadMb" type="number" min="1" max="4096" value="286">
+          </div>
+          <div class="field full">
+            <label class="check"><input id="allowExtrapolation" type="checkbox"> 允许相位外推（仅纪念时刻；结果会被明确标为 phase_extrapolated，绝不冒充锚点时刻实时波形）</label>
+            <label class="check"><input id="offline" type="checkbox"> 离线模式（仅使用已验证的本地/缓存副本，不联网；作为辅助后备）</label>
+          </div>
+        </div>
+      </details>
+
+      <div class="actions">
+        <button id="submitBtn" type="submit">开始生成</button>
+        <span class="hint" id="formHint">设定参数后，程序会自动联网查找数据、校验、生成，并把处理好的文件放进输出文件夹。</span>
+      </div>
+      <div class="errorbox" id="formError"></div>
+    </form>
+  </section>
+
+  <section class="card progress-card" id="progressCard">
+    <div class="status-line">
+      <span id="progressTitle">正在处理...</span>
+      <span id="progressPercent">0%</span>
+    </div>
+    <div class="bar"><div id="progressBar"></div></div>
+    <div class="stage" id="progressStage"></div>
+  </section>
+
+  <section class="card result-card" id="resultCard">
+    <div class="badges" id="resultBadges"></div>
+    <div class="warningbox" id="honestyWarning"></div>
+    <div class="pathbox">
+      <input id="jobDirInput" type="text" readonly>
+      <button class="ghost" id="copyBtn" type="button">复制路径</button>
+      <button class="ghost" id="openBtn" type="button">打开文件夹</button>
+    </div>
+    <div class="hint">处理好的文件已经写入上面的文件夹，可直接打开使用。</div>
+    <div class="files" id="fileLinks"></div>
+    <div style="margin-top:14px">
+      <label>结果预览（最多显示前 4000 个字符）</label>
+      <pre id="preview">加载中...</pre>
+    </div>
+    <div class="hint" id="openMessage"></div>
+  </section>
+
+  <div class="footer">
+    光年一瞬 / Lightyear Moment Studio · 本地服务仅监听 127.0.0.1 · 实验型物理熵随机数生成器，不是生产级密码学原语
+  </div>
+</div>
+
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const modeEl = $("mode"), pulsarEl = $("pulsar"), timeField = $("timeField"),
+        anchorEl = $("anchorLocal"), countEl = $("count"), formatEl = $("format"),
+        rangeMinField = $("rangeMinField"), rangeMaxField = $("rangeMaxField"),
+        rangeMinEl = $("rangeMin"), rangeMaxEl = $("rangeMax"),
+        startIndexEl = $("startIndex"), outputDirEl = $("outputDir"), cacheDirEl = $("cacheDir"),
+        maxDownloadEl = $("maxDownloadMb"), allowExtrapEl = $("allowExtrapolation"),
+        offlineEl = $("offline"), form = $("jobForm"), submitBtn = $("submitBtn"),
+        formError = $("formError"), progressCard = $("progressCard"), resultCard = $("resultCard"),
+        progressTitle = $("progressTitle"), progressPercent = $("progressPercent"),
+        progressBar = $("progressBar"), progressStage = $("progressStage"),
+        resultBadges = $("resultBadges"), honestyWarning = $("honestyWarning"),
+        jobDirInput = $("jobDirInput"), copyBtn = $("copyBtn"), openBtn = $("openBtn"),
+        fileLinks = $("fileLinks"), previewEl = $("preview"), openMessage = $("openMessage");
+  let pollTimer = null;
+
+  const STAGE_NAMES = {
+    queued: "排队中", starting: "准备参数", resolving_source: "联网查找数据",
+    verifying: "校验数据", generating: "生成中", exporting: "导出文件",
+    completed: "已完成", error: "出错"
+  };
+  const SOURCE_NAMES = {
+    downloaded_online: "已联网下载并校验",
+    cache_hit_online_checked: "联网查询成功，复用已验证缓存",
+    local_repository_fallback: "在线不可用时使用本地已验证副本（辅助后备）",
+    cache_fallback: "在线不可用时使用已验证缓存（辅助后备）"
+  };
+
+  async function loadCatalog() {
+    try {
+      const r = await fetch("/api/catalog");
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "加载星表失败");
+      for (const e of d.entries) {
+        const opt = document.createElement("option");
+        opt.value = e.name;
+        opt.textContent = `${e.name}${e.registered_source ? " · 已登记真实源" : " · 在线获取"}`;
+        pulsarEl.appendChild(opt);
+      }
+    } catch (err) {
+      pulsarEl.innerHTML = '<option value="auto">自动选择（星表加载失败，仍可运行）</option>';
+    }
+  }
+
+  async function loadDefaults() {
+    try {
+      const r = await fetch("/api/defaults");
+      const d = await r.json();
+      outputDirEl.placeholder = d.output_dir;
+      cacheDirEl.placeholder = d.cache_dir;
+      if (!maxDownloadEl.value) maxDownloadEl.value = d.max_download_mb;
+    } catch (err) { /* placeholders remain */ }
+  }
+
+  function syncVisibility() {
+    const isAnn = modeEl.value === "anniversary";
+    timeField.style.display = isAnn ? "flex" : "none";
+    if (isAnn) {
+      formatEl.value = "decimal";
+      formatEl.disabled = true;
+    } else {
+      formatEl.disabled = false;
+    }
+    const isRange = formatEl.value === "range";
+    rangeMinField.style.display = isRange ? "flex" : "none";
+    rangeMaxField.style.display = isRange ? "flex" : "none";
+  }
+  modeEl.addEventListener("change", syncVisibility);
+  formatEl.addEventListener("change", syncVisibility);
+
+  function showError(msg) {
+    formError.textContent = msg || "";
+    formError.style.display = msg ? "block" : "none";
+  }
+
+  function renderProgress(p) {
+    progressCard.style.display = "block";
+    const stage = p.stage || "running";
+    const pct = Math.max(0, Math.min(100, Number(p.percent || 0)));
+    progressTitle.textContent = STAGE_NAMES[stage] || "处理中";
+    progressPercent.textContent = pct + "%";
+    progressBar.style.width = pct + "%";
+    progressStage.textContent = p.message || "";
+  }
+
+  function addBadge(text, cls) {
+    const el = document.createElement("span");
+    el.className = "badge " + (cls || "");
+    el.textContent = text;
+    resultBadges.appendChild(el);
+  }
+
+  function renderResult(jobId, rec) {
+    const res = rec.result;
+    resultCard.style.display = "block";
+    resultBadges.innerHTML = "";
+    honestyWarning.style.display = "none";
+    openMessage.textContent = "";
+    const h = res.honesty || {};
+    const src = res.source || {};
+    addBadge("脉冲星：" + ((res.pulsar || {}).selected || "未知"), "ok");
+    addBadge("数据来源：" + (SOURCE_NAMES[src.source_status] || src.source_status || "已校验"), "ok");
+    if (h.anchor_mode === "observed_window") {
+      addBadge("anchor_mode = observed_window", "ok");
+    } else if (h.anchor_mode === "phase_extrapolated") {
+      addBadge("anchor_mode = phase_extrapolated", "warn");
+      honestyWarning.textContent = "注意：锚点时间不在真实观测覆盖窗口内。输出数字来自真实历史观测块，并通过脉冲周期做了说明性相位外推，绝不是锚点时刻实时录制的原始波形。";
+      honestyWarning.style.display = "block";
+    } else {
+      addBadge("生成模式：" + (h.generation_mode || "generate"), "ok");
+    }
+    if (h.out_format) addBadge("输出格式：" + h.out_format, "");
+    addBadge("expand_mode：" + (h.expand_mode || "direct_extract"), "");
+    jobDirInput.value = res.job_dir || "";
+
+    fileLinks.innerHTML = "";
+    const files = [
+      ["result.txt", "生成结果", res.outputs && res.outputs.result ? res.outputs.result.sha256 : ""],
+      ["report.json", "完整报告", res.outputs && res.outputs.report ? res.outputs.report.sha256 : ""],
+      ["provenance.json", "来源与参数记录", res.outputs && res.outputs.provenance ? res.outputs.provenance.sha256 : ""],
+    ];
+    for (const [name, label, sha] of files) {
+      const a = document.createElement("a");
+      a.className = "file";
+      a.href = `/api/jobs/${encodeURIComponent(jobId)}/file?name=${encodeURIComponent(name)}`;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.innerHTML = `<b>${label} · ${name}</b><span>${sha ? sha.slice(0, 20) + "…" : ""}</span>`;
+      fileLinks.appendChild(a);
+    }
+    previewEl.textContent = "加载中...";
+    fetch(`/api/jobs/${encodeURIComponent(jobId)}/file?name=result.txt`)
+      .then(r => r.ok ? r.text() : Promise.reject(new Error("无法读取结果")))
+      .then(t => { previewEl.textContent = t.length > 4000 ? t.slice(0, 4000) + "\n…" : t; })
+      .catch(() => { previewEl.textContent = "（结果预览加载失败，请点击上方 result.txt 查看）"; });
+    copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(jobDirInput.value);
+        copyBtn.textContent = "已复制";
+        setTimeout(() => copyBtn.textContent = "复制路径", 1500);
+      } catch (err) {
+        jobDirInput.select();
+        document.execCommand("copy");
+      }
+    };
+    openBtn.onclick = async () => {
+      try {
+        const r = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/open-folder`, {
+          method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"
+        });
+        const d = await r.json();
+        openMessage.textContent = d.message || (d.ok ? "已打开" : "打开失败");
+      } catch (err) {
+        openMessage.textContent = "打开文件夹失败：" + err;
+      }
+    };
+  }
+
+  async function poll(jobId) {
+    try {
+      const r = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+      const rec = await r.json();
+      if (!r.ok) throw new Error(rec.error || "查询任务失败");
+      renderProgress(rec.progress || {});
+      if (rec.status === "completed") {
+        submitBtn.disabled = false;
+        renderResult(jobId, rec);
+        return;
+      }
+      if (rec.status === "error") {
+        submitBtn.disabled = false;
+        let msg = rec.error || "生成失败";
+        if (msg.indexOf("allow_phase_extrapolation") >= 0) {
+          msg += "\n\n提示：如果确实需要覆盖窗外结果，请在高级选项勾选“允许相位外推”，生成结果会被明确标为 phase_extrapolated。";
+        }
+        showError(msg);
+        progressTitle.textContent = "处理失败";
+        return;
+      }
+      pollTimer = setTimeout(() => poll(jobId), 700);
+    } catch (err) {
+      // Retry a few times on transient local connection errors.
+      pollTimer = setTimeout(() => poll(jobId), 1200);
+    }
+  }
+
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    showError("");
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+    resultCard.style.display = "none";
+    const mode = modeEl.value;
+    const fmt = formatEl.value;
+    const payload = {
+      mode: mode,
+      pulsar: pulsarEl.value || "auto",
+      count: Number(countEl.value),
+      format: fmt,
+      start_index: Number(startIndexEl.value || 1),
+      allow_phase_extrapolation: allowExtrapEl.checked,
+      offline: offlineEl.checked,
+      output_dir: outputDirEl.value.trim() || null,
+      cache_dir: cacheDirEl.value.trim() || null,
+      max_download_mb: Number(maxDownloadEl.value || 286),
+    };
+    if (mode === "anniversary") {
+      if (!anchorEl.value) { showError("请填写纪念时刻。"); return; }
+      const d = new Date(anchorEl.value);
+      if (isNaN(d.getTime())) { showError("纪念时刻格式无效。"); return; }
+      payload.anchor_time = d.toISOString();
+    }
+    if (fmt === "range") {
+      payload.range_min = Number(rangeMinEl.value);
+      payload.range_max = Number(rangeMaxEl.value);
+      if (!Number.isInteger(payload.range_min) || !Number.isInteger(payload.range_max) || payload.range_max < payload.range_min) {
+        showError("请填写有效的整数区间（上限 ≥ 下限）。"); return;
+      }
+    }
+    if (!Number.isInteger(payload.count) || payload.count <= 0) { showError("位数/数量必须是正整数。"); return; }
+    submitBtn.disabled = true;
+    progressCard.style.display = "block";
+    progressTitle.textContent = "正在创建任务...";
+    progressPercent.textContent = "0%";
+    progressBar.style.width = "0%";
+    progressStage.textContent = "";
+    try {
+      const r = await fetch("/api/jobs", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload)
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "创建任务失败");
+      renderProgress({stage: "queued", message: "任务已创建，准备联网查找数据...", percent: 1});
+      poll(d.job_id);
+    } catch (err) {
+      submitBtn.disabled = false;
+      showError(String(err.message || err));
+    }
+  });
+
+  loadCatalog();
+  loadDefaults();
+  syncVisibility();
+})();
+</script>
+</body>
+</html>
