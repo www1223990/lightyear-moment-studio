@@ -48,6 +48,16 @@ class TestStudioServer(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read().decode("utf-8"))
 
+    def test_default_cache_dir_is_resolved_when_not_overridden(self):
+        # Regression: constructor parameter must not shadow the registry helper.
+        srv = create_server("127.0.0.1", 0)
+        try:
+            self.assertTrue(srv.manager.default_output_dir)
+            self.assertTrue(srv.manager.default_cache_dir)
+            self.assertNotEqual(srv.manager.default_cache_dir, "None")
+        finally:
+            srv.server_close()
+
     def test_health_catalog_defaults_and_index(self):
         code, body, hdr = self._get("/")
         self.assertEqual(code, 200)

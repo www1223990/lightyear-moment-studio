@@ -34,7 +34,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from lightyear_moment import __version__ as CORE_VERSION
 from lightyear_moment.anchor import load_catalog
 from lightyear_moment.automation import run_job
-from lightyear_moment.sources.registry import SOURCE_CATALOG, default_cache_dir
+from lightyear_moment.sources.registry import SOURCE_CATALOG, default_cache_dir as _default_cache_dir
 
 from . import __version__ as STUDIO_VERSION
 
@@ -84,7 +84,7 @@ class JobManager:
         self.order: list[str] = []
         self.lock = threading.Lock()
         self.default_output_dir = default_output_dir or str(Path.home() / "LightyearMoment" / "outputs")
-        self.default_cache_dir = default_cache_dir or str(default_cache_dir())
+        self.default_cache_dir = default_cache_dir or str(_default_cache_dir())
 
     # ---------------- parameter validation ----------------
     def _sanitize_params(self, raw: dict[str, Any]) -> dict[str, Any]:
