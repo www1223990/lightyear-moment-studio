@@ -165,7 +165,17 @@
           <select id="pulsar" name="pulsar">
             <option value="auto">自动选择（默认主真实源）</option>
           </select>
-          <div class="hint">主流程联网查找 CSIRO DAP；已验证缓存和本地文件只作辅助后备。纪念模式的自动选星会按经纬度计算高度角（不是距离）。</div>
+          <div class="hint">主流程联网查找公开真实观测（CSIRO DAP / 新疆天文台南山 / 国家天文科学数据中心 CTPA）；已验证缓存和本地文件只作辅助后备。纪念模式的自动选星会按经纬度计算高度角（不是距离）。</div>
+        </div>
+        <div class="field" id="pulsarSourceField">
+          <label for="pulsarSource">在线来源（优先）</label>
+          <select id="pulsarSource" name="source">
+            <option value="auto">自动（按星表登记的来源顺序）</option>
+            <option value="csiro">CSIRO DAP（Parkes/ASKAP 原始 PSRFITS）</option>
+            <option value="nanshan">新疆天文台南山 25 m（公开 .FTp 多文件聚合）</option>
+            <option value="ctpa">国家天文科学数据中心 CTPA DR1（FAST 积分偏振轮廓 .npz）</option>
+          </select>
+          <div class="hint">CTPA DR1 是处理后积分偏振轮廓、没有时间轴，只支持普通生成；南山聚合多个历史观测文件，也仅用于普通生成。纪念时刻请使用 CSIRO 原始时间序列来源。</div>
         </div>
 
         <div class="field" id="msSourceField" style="display:none">
@@ -319,6 +329,7 @@
 (function () {
   const $ = (id) => document.getElementById(id);
   const modeEl = $("mode"), pulsarEl = $("pulsar"), pulsarField = $("pulsarField"),
+        pulsarSourceEl = $("pulsarSource"), pulsarSourceField = $("pulsarSourceField"),
         timeField = $("timeField"),
         anchorEl = $("anchorLocal"), latEl = $("anchorLat"), lonEl = $("anchorLon"),
         anniversaryFields = document.querySelectorAll(".anniversary-only"), countEl = $("count"),
@@ -363,6 +374,16 @@
     local_repository_fallback: "在线不可用时使用本地已验证副本（辅助后备）",
     cache_fallback: "在线不可用时使用已验证缓存（辅助后备）",
     real_local_observation_stateful: "真实本地观测 + 统一持久状态接口"
+  };
+  const SOURCE_KIND_NAMES = {
+    csiro: "CSIRO DAP 原始 PSRFITS",
+    nanshan: "新疆天文台南山 25 m .FTp（多文件聚合）",
+    ctpa: "CTPA DR1 积分偏振轮廓（处理后，无时间轴）"
+  };
+  const ONLINE_SOURCE_SHORT = {
+    csiro: "CSIRO",
+    nanshan: "南山",
+    ctpa: "CTPA"
   };
 
   function toLocalInputValue(d) {
@@ -524,7 +545,10 @@
       for (const e of d.entries) {
         const opt = document.createElement("option");
         opt.value = e.name;
-        opt.textContent = `${e.name}${e.registered_source ? " · 已登记真实源" : " · 在线获取"}`;
+        const srcs = (e.online_sources || []).map(k => ONLINE_SOURCE_SHORT[k] || k);
+        let label = e.registered_source ? "已登记真实源" : (srcs.length ? "在线: " + srcs.join("/") : "在线获取");
+        if (e.primary_has_time_axis === false) label += " · 主源无时间轴";
+        opt.textContent = `${e.name} · ${label}`;
         pulsarEl.appendChild(opt);
       }
     } catch (err) {
@@ -550,6 +574,15 @@
     timeField.style.display = isAnn ? "flex" : "none";
     anniversaryFields.forEach(el => { el.style.display = isAnn ? "flex" : "none"; });
     pulsarField.style.display = isMs ? "none" : "flex";
+    pulsarSourceField.style.display = isMs ? "none" : "flex";
+    if (pulsarSourceEl) {
+      for (const opt of pulsarSourceEl.options) {
+        if (opt.value === "nanshan" || opt.value === "ctpa") opt.disabled = isAnn;
+      }
+      if (isAnn && (pulsarSourceEl.value === "ctpa" || pulsarSourceEl.value === "nanshan")) {
+        pulsarSourceEl.value = "auto";
+      }
+    }
     [msSourceField, msInfoField, msStartField, msEndField, msPreviewField].forEach(el => {
       el.style.display = isMs ? "flex" : "none";
     });
@@ -576,7 +609,7 @@
     rangeMaxField.style.display = isRange ? "flex" : "none";
     formHint.textContent = isMs
       ? "多源模式：只读取真实本地观测，按独立持久状态去重；观测不足时拒绝且不提交状态，不会用重复输入补齐。"
-      : "设定参数后，程序会自动联网查找数据、校验、生成，并把处理好的文件放进输出文件夹。";
+      : "设定参数后，程序会按所选在线来源（CSIRO DAP / 南山 25 m / CTPA DR1）联网查找公开真实观测、校验、生成，并把处理好的文件放进输出文件夹。";
   }
   modeEl.addEventListener("change", () => {
     syncVisibility();
@@ -654,6 +687,17 @@
     } else {
       addBadge("脉冲星：" + ((res.pulsar || {}).selected || "未知"), "ok");
       addBadge("数据来源：" + (SOURCE_NAMES[src.source_status] || src.source_status || "已校验"), "ok");
+      if (src.source_kind) {
+        addBadge("来源档案：" + (SOURCE_KIND_NAMES[src.source_kind] || src.source_kind), "ok");
+      }
+      if (Number(src.file_count) > 1) {
+        addBadge("聚合真实观测文件：" + src.file_count + " 个", "");
+      }
+      if (src.has_time_axis === false) {
+        addBadge("无时间轴（处理后积分轮廓）", "warn");
+        honestyWarning.textContent = "注意：CTPA DR1 是频率坍缩、时间积分的处理后偏振轮廓，不是原始 PSRFITS 时间序列，也没有真实 UTC/MJD 时间轴；本次仅用于普通生成，不能作为纪念时刻锚定观测。";
+        honestyWarning.style.display = "block";
+      }
       if (h.anchor_mode === "observed_window") {
         addBadge("anchor_mode = observed_window", "ok");
       } else if (h.anchor_mode === "phase_extrapolated") {
@@ -786,6 +830,7 @@
       payload = {
         mode: mode,
         pulsar: pulsarEl.value || "auto",
+        source: pulsarSourceEl ? (pulsarSourceEl.value || "auto") : "auto",
         count: Number(countEl.value),
         format: fmt,
         start_index: Number(startIndexEl.value || 1),

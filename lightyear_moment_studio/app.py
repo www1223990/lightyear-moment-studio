@@ -54,6 +54,13 @@ from . import __version__ as STUDIO_VERSION
 ALLOWED_FILES = {"result.txt", "report.json", "provenance.json"}
 DEFAULT_MAX_DOWNLOAD_MB = 286.0
 STUDIO_MAX_MULTISOURCE_COUNT = min(1_000_000, int(MULTISOURCE_MAX_COUNT))
+PULSAR_SOURCES = ("auto", "csiro", "nanshan", "ctpa")
+PULSAR_SOURCE_LABELS = {
+    "auto": "自动（按星表来源顺序）",
+    "csiro": "CSIRO DAP（Parkes/ASKAP 原始 PSRFITS）",
+    "nanshan": "新疆天文台南山 25 m（公开 .FTp 多文件聚合）",
+    "ctpa": "国家天文科学数据中心 CTPA DR1（FAST 积分偏振轮廓 .npz）",
+}
 
 
 def _now_utc() -> str:
@@ -119,27 +126,51 @@ def catalog_payload() -> dict[str, Any]:
     registered = {s["target"] for s in SOURCE_CATALOG.values()}
     rows = []
     for e in entries:
+        online_sources = list(e.get("online_sources") or [])
+        if e["name"] in registered:
+            note = "在线优先：查询 CSIRO DAP；已验证缓存/本地文件仅作后备"
+        elif online_sources:
+            labels = []
+            for key in online_sources:
+                labels.append({
+                    "csiro": "CSIRO DAP 原始 PSRFITS",
+                    "nanshan": "南山 25 m 公开 .FTp 多文件",
+                    "ctpa": "CTPA DR1 积分偏振轮廓（无时间轴）",
+                }.get(key, key))
+            note = "在线获取：" + " → ".join(labels)
+        else:
+            note = "在线获取：按星表默认来源查询真实公开观测"
         rows.append({
             "name": e["name"],
             "aliases": list(e.get("aliases") or []),
             "ra_j2000": e.get("ra_j2000"),
             "dec_j2000": e.get("dec_j2000"),
+            "ra_deg": e.get("ra_deg"),
+            "dec_deg": e.get("dec_deg"),
             "spin_period_ms": e.get("spin_period_ms"),
             "registered_source": e["name"] in registered,
-            "acquisition_note": (
-                "在线优先：查询 CSIRO DAP；已验证缓存/本地文件仅作后备"
-                if e["name"] in registered else
-                "在线获取：按脉冲星名查询 CSIRO DAP 真实原始 PSRFITS 观测"
-            ),
+            "online_sources": online_sources,
+            "primary_source": online_sources[0] if online_sources else None,
+            "primary_has_time_axis": (online_sources[0] != "ctpa") if online_sources else True,
+            "sources_with_time_axis": [k for k in online_sources if k != "ctpa"],
+            "nanshan_object": e.get("nanshan_object"),
+            "ctpa_profile": e.get("ctpa_profile"),
+            "acquisition_note": note,
             "coordinate_source": e.get("coordinate_source"),
         })
     return {
         "mode": info.get("mode"),
         "entries": rows,
+        "entry_count": len(rows),
         "online_primary": True,
+        "source_options": [
+            {"key": key, "label": PULSAR_SOURCE_LABELS[key]}
+            for key in PULSAR_SOURCES
+        ],
         "note": (
-            "主流程联网查找真实原始观测；本地仓库文件与下载缓存仅作为辅助后备。"
-            "不编造脉冲星数据、星表或 CSIRO 来源。"),
+            "主流程联网查找真实公开观测（CSIRO DAP / 新疆天文台南山 / 国家天文科学数据中心 CTPA）；"
+            "本地仓库文件与下载缓存仅作为辅助后备。CTPA DR1 是处理后积分偏振轮廓，没有时间轴，"
+            "只支持普通生成，不能用于纪念时刻锚定；不编造脉冲星数据、星表或上游来源。"),
     }
 
 
@@ -260,6 +291,11 @@ class JobManager:
         if start_index < 1:
             raise ValueError("起始位是从 1 开始的")
         pulsar = str(raw.get("pulsar") or "auto").strip() or "auto"
+        source = str(raw.get("source") or "auto").strip().lower()
+        if source not in PULSAR_SOURCES:
+            raise ValueError("来源必须是 auto、csiro、nanshan 或 ctpa")
+        if mode == "anniversary" and source == "ctpa":
+            raise ValueError("纪念时刻模式需要带时间轴的观测，不能使用 CTPA DR1 积分轮廓；请改用普通生成或选择其他来源")
         anchor_time = raw.get("anchor_time")
         if anchor_time is not None:
             anchor_time = str(anchor_time).strip() or None
@@ -308,6 +344,7 @@ class JobManager:
         return {
             "mode": mode,
             "pulsar": pulsar,
+            "source": source,
             "anchor_time": anchor_time,
             "count": count,
             "format": out_format,
@@ -371,6 +408,7 @@ class JobManager:
                 result = run_job(
                     mode=params["mode"],
                     pulsar=params["pulsar"],
+                    source=params.get("source", "auto"),
                     anchor_time=params["anchor_time"],
                     count=params["count"],
                     out_format=params["format"],

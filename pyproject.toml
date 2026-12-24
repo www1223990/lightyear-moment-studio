@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lightyear-moment-studio"
-version = "0.2.0"
+version = "0.3.0"
 description = "光年一瞬 / Lightyear Moment local Web UI — simple parameter form over the core auto job runner"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -25,4 +25,5 @@ include = ["lightyear_moment_studio*"]
 
 [tool.setuptools.package-data]
 lightyear_moment_studio = ["static/*.html"]
+
 

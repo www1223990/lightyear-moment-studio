@@ -92,6 +92,8 @@ class TestStudioServer(unittest.TestCase):
         self.assertIn("Lightyear Moment Studio", body.decode("utf-8"))
         self.assertIn("anchorLat", body.decode("utf-8"))
         self.assertIn("anchorLon", body.decode("utf-8"))
+        self.assertIn("pulsarSource", body.decode("utf-8"))
+        self.assertIn("CTPA", body.decode("utf-8"))
         code, body, _ = self._get("/api/health")
         self.assertEqual(code, 200)
         d = json.loads(body)
@@ -100,11 +102,23 @@ class TestStudioServer(unittest.TestCase):
         code, body, _ = self._get("/api/catalog")
         self.assertEqual(code, 200)
         cat = json.loads(body)
-        self.assertGreaterEqual(len(cat["entries"]), 10)
+        self.assertGreaterEqual(len(cat["entries"]), 136)
+        self.assertEqual(cat["entry_count"], len(cat["entries"]))
         self.assertTrue(cat["online_primary"])
+        self.assertEqual([o["key"] for o in cat["source_options"]],
+                         ["auto", "csiro", "nanshan", "ctpa"])
         names = {e["name"] for e in cat["entries"]}
         self.assertIn("J0437-4715", names)
         self.assertIn("J0835-4510", names)
+        by_name = {e["name"]: e for e in cat["entries"]}
+        for name in ("J2145-0750", "J2124-3358", "J0534+2200"):
+            self.assertIn(name, by_name)
+            self.assertTrue(by_name[name]["online_sources"])
+        self.assertIn("nanshan", by_name["J0534+2200"]["online_sources"])
+        self.assertIn("ctpa", by_name["J1946+3417"]["online_sources"])
+        self.assertFalse(by_name["J1946+3417"]["primary_has_time_axis"])
+        self.assertEqual(by_name["J1946+3417"]["primary_source"], "ctpa")
+        self.assertIn("CTPA", by_name["J1946+3417"]["acquisition_note"])
         code, body, _ = self._get("/api/defaults")
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(body)["output_dir"], str(self.out))
@@ -120,6 +134,16 @@ class TestStudioServer(unittest.TestCase):
         code, d = self._post("/api/jobs", {"mode": "generate", "format": "range",
                                            "range_min": 10, "range_max": 1})
         self.assertEqual(code, 400)
+        code, d = self._post("/api/jobs", {"mode": "generate", "pulsar": "J0437-4715",
+                                           "source": "nasa", "count": 8, "offline": True})
+        self.assertEqual(code, 400)
+        self.assertIn("来源", d["error"])
+        code, d = self._post("/api/jobs", {
+            "mode": "anniversary", "pulsar": "J1946+3417", "source": "ctpa",
+            "anchor_time": "2024-10-17T16:08:40Z", "count": 8, "format": "decimal",
+        })
+        self.assertEqual(code, 400)
+        self.assertIn("CTPA", d["error"])
         code, _, _ = self._get("/api/jobs/does-not-exist")
         self.assertEqual(code, 404)
         # anniversary auto selection requires both coordinates
@@ -141,6 +165,27 @@ class TestStudioServer(unittest.TestCase):
         self.assertEqual(code, 400)
         self.assertIn("纬度", d["error"])
 
+    def test_pulsar_source_is_passed_through_and_ctpa_offline_requires_cache(self):
+        code, d = self._post("/api/jobs", {
+            "mode": "generate", "pulsar": "J1946+3417", "source": "ctpa",
+            "count": 8, "format": "decimal", "offline": True,
+        })
+        self.assertEqual(code, 202, d)
+        rec = self._wait_job(d["job_id"])
+        self.assertEqual(rec["params"]["source"], "ctpa")
+        self.assertEqual(rec["status"], "error")
+        self.assertIn("CTPA", rec["error"])
+        # Default source remains auto for existing clients.
+        code, d = self._post("/api/jobs", {
+            "mode": "generate", "pulsar": "J0437-4715",
+            "count": 8, "format": "decimal", "offline": True,
+        })
+        self.assertEqual(code, 202, d)
+        rec2 = self._wait_job(d["job_id"])
+        self.assertEqual(rec2["status"], "completed", rec2.get("error"))
+        self.assertEqual(rec2["params"]["source"], "auto")
+        self.assertEqual(rec2["result"]["source"]["source_status"], "local_repository_fallback")
+
     def test_end_to_end_generate_job_and_file_endpoints(self):
         # offline=True so the test exercises the auto job flow without network.
         code, d = self._post("/api/jobs", {"mode": "generate", "pulsar": "auto",
@@ -148,7 +193,6 @@ class TestStudioServer(unittest.TestCase):
                                            "offline": True})
         self.assertEqual(code, 202, d)
         job_id = d["job_id"]
-        rec = None
         deadline = time.time() + 30
         while time.time() < deadline:
             code, body, _ = self._get(f"/api/jobs/{job_id}")
