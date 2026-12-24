@@ -40,7 +40,9 @@ from lightyear_moment.multisource import (
     OutOfOrderIngestError,
     SOURCE_NAMES,
     SOURCE_SPECS,
+    default_online_cache_dir as _default_multisource_online_cache_dir,
     default_state_dir as _default_multisource_state_dir,
+    fetch_online_snapshot,
     generate_from_source,
     preview_source_window,
     state_summary,
@@ -141,9 +143,11 @@ def multisource_catalog_payload(*, state_dir: Optional[str] = None,
         ],
         "default_format": "dice",
         "state_dir": str(Path(state_dir).expanduser().resolve()) if state_dir else str(_default_multisource_state_dir()),
+        "online_cache_dir": str(_default_multisource_online_cache_dir()),
         "note": (
-            "只读取仓库/数据根目录中的真实观测；按真实时间戳或文件+记录身份去重；"
-            "不插值、不补齐缺失、不重复输入旧观测；观测不足时拒绝且不提交状态。"
+            "默认读取仓库/数据根目录中的真实本地快照；NMDB（OULU/APTY/NAIN）与 GOES（18/19 XRS-B）"
+            "可显式启用在线获取最新公开快照并缓存校验；Parkes 与 IceCube 是归档来源，不提供在线实时模式。"
+            "按真实时间戳或文件+记录身份去重；不插值、不补齐缺失、不重复输入旧观测；观测不足时拒绝且不提交状态。"
         ),
         "honesty": (
             "这里的观测数量、物理输入字节、哈希输出字节与生成数字数量是不同量；"
@@ -282,6 +286,16 @@ class JobManager:
         nmdb_mode = str(raw.get("nmdb_mode") or "original_plus_live").strip().lower()
         if nmdb_mode not in ("original_plus_live", "live_new_only", "live_only"):
             raise ValueError("nmdb_mode 必须是 original_plus_live、live_new_only 或 live_only")
+        raw_online = raw.get("online")
+        online = (raw_online is True or
+                  (isinstance(raw_online, (int, float)) and not isinstance(raw_online, bool) and raw_online == 1) or
+                  (isinstance(raw_online, str) and raw_online.strip().lower() in ("1", "true", "yes", "on")))
+        if online and not SOURCE_SPECS[source].online_supported:
+            raise ValueError(
+                f"{source} 是归档来源，没有公开近实时接口，不能启用在线获取最新数据；"
+                "请关闭在线选项后使用本地/归档快照。")
+        online_cache_dir = raw.get("online_cache_dir")
+        online_cache_dir = (str(online_cache_dir).strip() or None) if online_cache_dir is not None else None
         return {
             "mode": "multisource",
             "source": source,
@@ -296,6 +310,8 @@ class JobManager:
             "data_root": data_root,
             "icecube_max_events": icecube_max_events,
             "nmdb_mode": nmdb_mode,
+            "online": online,
+            "online_cache_dir": online_cache_dir,
         }
 
     def _sanitize_params(self, raw: dict[str, Any]) -> dict[str, Any]:
@@ -488,14 +504,20 @@ class JobManager:
                          progress) -> dict[str, Any]:
         source = params["source"]
         spec = SOURCE_SPECS[source]
+        if params.get("online"):
+            load_message = f"在线获取 {spec.label} 最新公开快照，校验 SHA-256 缓存与上游覆盖范围…"
+        else:
+            load_message = f"读取 {spec.label} 本地/归档快照，按持久状态去重并校验缺口…"
         progress({
             "stage": "multisource_loading",
-            "message": f"读取 {spec.label} 真实观测，按持久状态去重并校验缺口…",
+            "message": load_message,
             "percent": 15,
         })
         kwargs: dict[str, Any] = {
             "state_dir": params["state_dir"],
             "nmdb_mode": params["nmdb_mode"],
+            "online": bool(params.get("online")),
+            "online_cache_dir": params.get("online_cache_dir"),
         }
         if params.get("data_root"):
             kwargs["data_root"] = params["data_root"]
@@ -522,6 +544,11 @@ class JobManager:
         text = str(ms["text"])
         result_path.write_text(text, encoding="utf-8")
         result_sha = _sha256_file(result_path)
+        data_mode = ms.get("data_mode") or (ms.get("source_meta") or {}).get("data_mode")
+        online_fetch = (ms.get("source_meta") or {}).get("online_fetch")
+        source_status = ("real_online_near_realtime_stateful"
+                         if data_mode == "online_latest_snapshot"
+                         else "real_local_observation_stateful")
 
         report_core = {k: v for k, v in ms.items() if k not in ("digits", "text")}
         report = {
@@ -564,6 +591,9 @@ class JobManager:
                 "data_root": params.get("data_root"),
                 "nmdb_mode": params["nmdb_mode"],
                 "icecube_max_events": params.get("icecube_max_events"),
+                "online": bool(params.get("online")),
+                "online_cache_dir": params.get("online_cache_dir"),
+                "data_mode": data_mode,
             },
             "input_batch": ms["input_batch"],
             "generation": {
@@ -639,13 +669,18 @@ class JobManager:
                 "tier": spec.tier,
                 "source_class": spec.source_class,
                 "product_class": spec.product_class,
-                "source_status": "real_local_observation_stateful",
+                "data_role": spec.data_role,
+                "data_mode": data_mode,
+                "source_status": source_status,
             },
             "multisource": {
                 "source": source,
                 "source_tier": spec.tier,
                 "source_class": spec.source_class,
                 "source_label": spec.label,
+                "data_role": spec.data_role,
+                "data_mode": data_mode,
+                "online_fetch": online_fetch,
                 "start_time_utc": ms["start_time_utc"],
                 "end_time_utc": ms["end_time_utc"],
                 "out_format": ms.get("out_format", params["format"]),
@@ -816,6 +851,7 @@ def make_handler(manager: JobManager):
                     "output_dir": manager.default_output_dir,
                     "cache_dir": manager.default_cache_dir,
                     "state_dir": manager.default_state_dir,
+                    "online_cache_dir": str(_default_multisource_online_cache_dir()),
                     "data_root": manager.default_data_root,
                     "max_download_mb": DEFAULT_MAX_DOWNLOAD_MB,
                     "multisource_max_count": STUDIO_MAX_MULTISOURCE_COUNT,
@@ -862,6 +898,34 @@ def make_handler(manager: JobManager):
                 })
                 self._send_json(200, summary)
                 return
+            if path == "/api/multisource/online/latest":
+                qs = parse_qs(parsed.query)
+                source = str((qs.get("source") or [""])[0]).strip().upper()
+                if source not in SOURCE_NAMES:
+                    self._send_json(400, {"error": f"source 必须是：{', '.join(SOURCE_NAMES)}"})
+                    return
+                spec = SOURCE_SPECS[source]
+                if not spec.online_supported:
+                    self._send_json(400, {
+                        "error": (f"{source} 是归档来源，没有公开近实时接口，不能在线刷新；"
+                                  "请直接使用本地/归档快照。")
+                    })
+                    return
+                try:
+                    raw_cache = (qs.get("online_cache_dir") or [""])[0].strip() or None
+                    snap = fetch_online_snapshot(source, cache_dir=raw_cache, timeout=20.0)
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json(502, {"error": f"{type(exc).__name__}: {exc}"})
+                    return
+                snap.update({
+                    "source": source, "source_label": spec.label,
+                    "data_role": spec.data_role, "online_supported": True,
+                })
+                self._send_json(200, snap)
+                return
             if path == "/api/multisource/preview":
                 qs = parse_qs(parsed.query)
                 source = str((qs.get("source") or [""])[0]).strip().upper()
@@ -879,6 +943,12 @@ def make_handler(manager: JobManager):
                     max_events = int(raw_max) if raw_max else None
                     if max_events is not None and (max_events <= 0 or max_events > 100_000):
                         raise ValueError("IceCube 最大扫描事件数必须在 1 到 100000 之间")
+                    online = (qs.get("online") or [""])[0].strip().lower() in ("1", "true", "yes", "on")
+                    if online and not SOURCE_SPECS[source].online_supported:
+                        raise ValueError(
+                            f"{source} 是归档来源，没有公开近实时接口，不能启用在线获取最新数据；"
+                            "请关闭在线选项后使用本地/归档快照。")
+                    raw_online_cache = (qs.get("online_cache_dir") or [""])[0].strip() or None
                     out_format, range_min, range_max = _normalize_output_format(
                         (qs.get("format") or ["dice"])[0],
                         (qs.get("range_min") or [""])[0],
@@ -890,6 +960,7 @@ def make_handler(manager: JobManager):
                         state_dir=state_dir, data_root=data_root,
                         nmdb_mode="original_plus_live", icecube_max_events=max_events,
                         out_format=out_format, range_min=range_min, range_max=range_max,
+                        online=online, online_cache_dir=raw_online_cache,
                     )
                 except ValueError as exc:
                     self._send_json(400, {"error": str(exc)})
@@ -1015,7 +1086,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f"  output dir : {srv.manager.default_output_dir}")
     print(f"  cache dir  : {srv.manager.default_cache_dir}")
     print(f"  state dir  : {srv.manager.default_state_dir}")
-    print("  数据获取    : 脉冲星联网优先（CSIRO / 南山 / CTPA）；其他物理来源读取真实本地观测")
+    print("  数据获取    : 脉冲星联网优先（CSIRO / 南山 / CTPA）；NMDB/GOES 可在线刷新最新快照；Parkes/IceCube 为归档来源")
     print("  按 Ctrl+C 停止本地服务")
     print("=" * 78)
     if not args.no_browser:

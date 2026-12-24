@@ -140,6 +140,8 @@
   }
   .inline-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   .inline-actions button { padding: 8px 14px; font-size: 13px; }
+  .online-control { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: rgba(11, 17, 34, 0.55); }
+  .archivebox { border: 1px solid rgba(255,207,122,.55); background: rgba(255,207,122,.08); color: #ffe6bb; border-radius: 11px; padding: 11px 12px; font-size: 12px; }
   .errorbox { display: none; border: 1px solid rgba(255,143,156,.55); background: rgba(255,143,156,.08); color: #ffd7dc; border-radius: 11px; padding: 12px; margin-top: 12px; white-space: pre-wrap; word-break: break-word; font-size: 13px; }
   .warningbox { display: none; border: 1px solid rgba(255,207,122,.55); background: rgba(255,207,122,.08); color: #ffe6bb; border-radius: 11px; padding: 12px; margin-top: 10px; font-size: 13px; }
   .footer { color: var(--muted); font-size: 12px; margin-top: 24px; text-align: center; }
@@ -172,7 +174,7 @@
           <select id="normalSource" name="normalSource">
             <option value="pulsar">脉冲星（在线公开观测）</option>
           </select>
-          <div class="hint">其他来源读取仓库中的真实本地观测，按独立持久状态去重；不需要再选脉冲星或在线观察站。</div>
+          <div class="hint">其他来源按真实时间戳与独立持久状态去重；NMDB（OULU/APTY/NAIN）与 GOES（18/19 XRS-B）可在线获取最新公开快照，Parkes/IceCube 为归档来源。</div>
         </div>
 
         <div class="field full submenu" id="pulsarSubmenu">
@@ -198,6 +200,16 @@
           </div>
         </div>
 
+        <div class="field full" id="onlineField" style="display:none">
+          <div class="online-control" id="onlineControl" style="display:none">
+            <label class="check"><input id="onlineFetch" type="checkbox" checked> 在线获取最新数据（NMDB 实时 / GOES SWPC 1 天业务 JSON；下载当前公开快照并缓存校验）</label>
+            <div class="inline-actions">
+              <button type="button" class="ghost" id="refreshOnlineBtn">刷新在线最新快照并校准观测窗口</button>
+              <span class="hint" id="onlineHint"></span>
+            </div>
+          </div>
+          <div class="archivebox" id="archiveNote"></div>
+        </div>
         <div class="field full" id="msInfoField" style="display:none">
           <div class="infobox" id="msInfo">正在加载真实来源目录与持久状态…</div>
         </div>
@@ -361,6 +373,9 @@
         allowExtrapEl = $("allowExtrapolation"), allowExtrapLabel = $("allowExtrapLabel"),
         offlineEl = $("offline"), offlineLabel = $("offlineLabel"),
         msInfoField = $("msInfoField"), msInfo = $("msInfo"),
+        onlineField = $("onlineField"), onlineControl = $("onlineControl"),
+        onlineFetchEl = $("onlineFetch"), refreshOnlineBtn = $("refreshOnlineBtn"),
+        onlineHintEl = $("onlineHint"), archiveNoteEl = $("archiveNote"),
         msStartField = $("msStartField"), msEndField = $("msEndField"),
         msStartLocal = $("msStartLocal"), msEndLocal = $("msEndLocal"),
         msPreviewField = $("msPreviewField"), msPreviewBtn = $("msPreviewBtn"), msPreviewOut = $("msPreviewOut"),
@@ -379,6 +394,10 @@
   let pollTimer = null;
   let MS_CATALOG = null;
   let msCatalogLoadedKey = "";
+  let ONLINE_SNAPSHOT = null;
+  let onlineLoading = false;
+  let onlineError = "";
+  let onlineRefreshSeq = 0;
 
   const STAGE_NAMES = {
     queued: "排队中", starting: "准备参数", resolving_source: "联网查找数据",
@@ -391,7 +410,16 @@
     cache_hit_online_checked: "联网查询成功，复用已验证缓存",
     local_repository_fallback: "在线不可用时使用本地已验证副本（辅助后备）",
     cache_fallback: "在线不可用时使用已验证缓存（辅助后备）",
-    real_local_observation_stateful: "真实本地观测 + 统一持久状态接口"
+    real_local_observation_stateful: "真实本地观测 + 统一持久状态接口",
+    real_online_near_realtime_stateful: "在线最新公开快照 + 统一持久状态接口"
+  };
+  const DATA_MODE_NAMES = {
+    online_latest_snapshot: "在线最新快照",
+    local_snapshot: "本地/归档快照",
+    original_plus_live: "本地快照（历史 + 实时新增）",
+    live_only: "本地实时新增快照",
+    live_new_only: "本地实时新增快照",
+    original_only: "本地历史快照"
   };
   const SOURCE_KIND_NAMES = {
     csiro: "CSIRO DAP 原始 PSRFITS",
@@ -474,6 +502,115 @@
     msEndLocal.value = toLocalInputValue(end);
   }
 
+  function setMsWindowFromTimestamps(startIso, endIso) {
+    if (!startIso || !endIso) return;
+    const start = new Date(startIso);
+    const end = new Date(endIso);
+    if (isNaN(start.getTime()) || isNaN(end.getTime())) return;
+    msStartLocal.value = toLocalInputValue(start);
+    msEndLocal.value = toLocalInputValue(end);
+  }
+
+  function currentMsSource() {
+    if (!MS_CATALOG) return null;
+    const name = normalSourceEl.value;
+    return (MS_CATALOG.sources || []).find((s) => s.name === name) || null;
+  }
+
+  function resetOnlineForSource() {
+    onlineRefreshSeq += 1;
+    onlineLoading = false;
+    onlineError = "";
+    ONLINE_SNAPSHOT = null;
+  }
+
+  function renderOnlineControlsState() {
+    const src = currentMsSource();
+    const isOther = isOtherSourceSelected();
+    const supported = !!(isOther && src && src.online_supported);
+    onlineField.style.display = isOther ? "flex" : "none";
+    onlineControl.style.display = supported ? "flex" : "none";
+    archiveNoteEl.style.display = (isOther && src && !supported) ? "block" : "none";
+    if (isOther && src && !supported) {
+      archiveNoteEl.textContent = `归档来源 · ${src.label}：没有公开近实时接口，仅使用本地/归档快照，不宣称实时。`;
+    }
+    if (!supported) {
+      onlineFetchEl.disabled = true;
+      refreshOnlineBtn.disabled = true;
+      return;
+    }
+    onlineFetchEl.disabled = false;
+    refreshOnlineBtn.disabled = !onlineFetchEl.checked || onlineLoading;
+    if (!onlineFetchEl.checked) {
+      onlineHintEl.textContent = "未启用在线获取：使用本地/归档快照，不发起网络请求。";
+      return;
+    }
+    if (onlineLoading) {
+      onlineHintEl.textContent = "正在在线获取最新公开快照并校验 SHA-256…";
+      return;
+    }
+    if (onlineError) {
+      onlineHintEl.textContent = "在线刷新失败：" + onlineError + "；可关闭在线选项改用本地快照，或稍后重试。";
+      return;
+    }
+    const snap = (ONLINE_SNAPSHOT && ONLINE_SNAPSHOT.source === normalSourceEl.value) ? ONLINE_SNAPSHOT : null;
+    if (snap) {
+      const ageNum = Number(snap.observation_age_seconds);
+      const age = Number.isFinite(ageNum) ? `约 ${Math.max(0, Math.round(ageNum))} 秒前` : "年龄未知";
+      onlineHintEl.textContent = `在线最新快照已缓存（${snap.cache_reused ? "复用相同内容缓存" : "新写入不可变快照"}）：抓取 ${snap.fetched_at_utc} · 最新观测 ${snap.latest_observation_utc}（${age}） · 上游覆盖 ${snap.coverage_start_utc} → ${snap.coverage_end_utc} · raw SHA-256 ${String(snap.raw_sha256 || "").slice(0, 16)}…`;
+    } else {
+      onlineHintEl.textContent = "将在预览/生成前从上游下载最新公开快照并校验 SHA-256；点击“刷新在线最新快照并校准观测窗口”可对齐窗口。";
+    }
+  }
+
+  async function refreshOnlineLatest(alignWindow) {
+    const source = normalSourceEl.value;
+    const src = currentMsSource();
+    if (!source || source === "pulsar" || !src || !src.online_supported) return;
+    const seq = ++onlineRefreshSeq;
+    onlineLoading = true;
+    onlineError = "";
+    renderOnlineControlsState();
+    try {
+      const q = new URLSearchParams({ source });
+      const r = await fetch("/api/multisource/online/latest?" + q.toString());
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "在线刷新失败");
+      if (seq !== onlineRefreshSeq || normalSourceEl.value !== source) return;
+      ONLINE_SNAPSHOT = d;
+      if (alignWindow && d.coverage_start_utc && d.coverage_end_utc) {
+        setMsWindowFromTimestamps(d.coverage_start_utc, d.coverage_end_utc);
+      }
+      onlineLoading = false;
+      renderOnlineControlsState();
+      renderMsSourceInfo(false);
+    } catch (err) {
+      if (seq !== onlineRefreshSeq || normalSourceEl.value !== source) return;
+      ONLINE_SNAPSHOT = null;
+      onlineLoading = false;
+      onlineError = err.message || String(err);
+      renderOnlineControlsState();
+      renderMsSourceInfo(false);
+    }
+  }
+
+  function applyOnlineDefaultsForSelectedSource(alignWindow) {
+    const src = currentMsSource();
+    resetOnlineForSource();
+    if (!src) { renderOnlineControlsState(); return; }
+    if (src.online_supported) {
+      onlineFetchEl.disabled = false;
+      onlineFetchEl.checked = true;
+      renderOnlineControlsState();
+      refreshOnlineLatest(alignWindow);
+    } else {
+      onlineFetchEl.checked = false;
+      onlineFetchEl.disabled = true;
+      renderOnlineControlsState();
+      renderMsSourceInfo(true);
+    }
+  }
+
   function renderMsSourceInfo(resetWindow) {
     if (!MS_CATALOG) return;
     const srcName = normalSourceEl.value;
@@ -484,10 +621,18 @@
     lines.push(`来源：${src.label}  [${src.name}]`);
     lines.push(`分级：${src.tier} · ${(MS_CATALOG.tiers || {})[src.tier] || ""}`);
     lines.push(`类别：${src.source_class} · ${src.product_class}`);
+    lines.push(`数据定位：${src.online_supported ? "近实时（支持在线获取最新公开快照）" : "归档来源（无公开近实时接口，仅本地/归档快照）"}`);
     lines.push(`说明：${src.notes}`);
+    const snap = (ONLINE_SNAPSHOT && ONLINE_SNAPSHOT.source === srcName) ? ONLINE_SNAPSHOT : null;
+    if (snap) {
+      const ageNum = Number(snap.observation_age_seconds);
+      lines.push(`在线最新快照：抓取 ${snap.fetched_at_utc} · 最新观测 ${snap.latest_observation_utc}（约 ${Number.isFinite(ageNum) ? Math.max(0, Math.round(ageNum)) : "?"} 秒前） · 覆盖 ${snap.coverage_start_utc} → ${snap.coverage_end_utc}`);
+      lines.push(`在线快照校验：raw SHA-256 ${snap.raw_sha256} · snapshot=${snap.snapshot_id || ""} · ${snap.cache_reused ? "复用相同内容缓存" : "新写入不可变缓存"}`);
+      lines.push(`在线快照入口：${snap.source_url || ""}`);
+    }
     if (src.available) {
-      lines.push(`可用：是 · 当前快照 ${src.observations} 条记录/子积分/事件`);
-      lines.push(`覆盖范围：${src.coverage_start_utc || "?"} → ${src.coverage_end_utc || "?"}`);
+      lines.push(`本地/归档快照可用：是 · 当前快照 ${src.observations} 条记录/子积分/事件`);
+      lines.push(`本地/归档快照覆盖范围：${src.coverage_start_utc || "?"} → ${src.coverage_end_utc || "?"}`);
       const q = src.quality || {};
       const bits = Object.entries(q)
         .filter(([, v]) => typeof v === "number" || typeof v === "boolean" || typeof v === "string")
@@ -511,7 +656,7 @@
     if (resetWindow) setMsWindowForSource(src);
   }
 
-  async function loadMultisourceCatalog() {
+  async function loadMultisourceCatalog(autoApplyOnline = false) {
     const sd = stateDirEl.value.trim();
     const dr = dataRootEl.value.trim();
     const key = sd + "|" + dr;
@@ -532,11 +677,11 @@
       pulsarOpt.textContent = "脉冲星（在线公开观测）";
       normalSourceEl.appendChild(pulsarOpt);
       const group = document.createElement("optgroup");
-      group.label = "其他物理观测来源（真实本地观测）";
+      group.label = "其他物理观测来源（真实观测）";
       for (const s of (d.sources || [])) {
         const opt = document.createElement("option");
         opt.value = s.name;
-        opt.textContent = `${s.tier} · ${s.label}${s.available ? " · " + s.observations + " 条" : " · 不可用"}`;
+        opt.textContent = `${s.tier} · ${s.label} · ${s.available ? s.observations + " 条" : "不可用"}${s.online_supported ? " · 在线可刷" : " · 归档"}`;
         group.appendChild(opt);
       }
       normalSourceEl.appendChild(group);
@@ -546,8 +691,15 @@
         normalSourceEl.value = "pulsar";
       }
       msPreviewOut.style.display = "none";
-      if (isOtherSourceSelected()) renderMsSourceInfo(true);
       syncVisibility();
+      if (isOtherSourceSelected()) {
+        if (autoApplyOnline) {
+          applyOnlineDefaultsForSelectedSource(true);
+        } else {
+          renderMsSourceInfo(!onlineFetchEl.checked || !ONLINE_SNAPSHOT);
+          renderOnlineControlsState();
+        }
+      }
     } catch (err) {
       msInfo.textContent = "多源目录加载失败：" + (err.message || err);
       syncVisibility();
@@ -578,28 +730,49 @@
     if (source === "ICECUBE_ODF_QT" && icecubeMaxEl.value.trim()) {
       p.set("icecube_max_events", icecubeMaxEl.value.trim());
     }
+    const useOnline = onlineFetchEl.checked && !!currentMsSource() && !!currentMsSource().online_supported;
+    if (useOnline) p.set("online", "1");
     msPreviewBtn.disabled = true;
     msPreviewOut.style.display = "block";
-    msPreviewOut.textContent = "正在只读检查窗口内的真实新增观测…";
+    msPreviewOut.textContent = useOnline
+      ? "正在在线获取最新公开快照并只读检查窗口内的真实新增观测…"
+      : "正在只读检查窗口内的真实新增观测…";
     try {
       const r = await fetch("/api/multisource/preview?" + p.toString());
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "预览失败");
+      if (d.online_fetch) {
+        ONLINE_SNAPSHOT = Object.assign({}, d.online_fetch, { source: d.source });
+        onlineError = "";
+        renderOnlineControlsState();
+        renderMsSourceInfo(false);
+      }
       const previewFormat = d.out_format || formatEl.value || "dice";
       const rangeText = previewFormat === "range" && d.range_min != null
         ? ` [${d.range_min}, ${d.range_max}]`
         : "";
-      msPreviewOut.textContent = [
+      const modeLabel = DATA_MODE_NAMES[d.data_mode] || d.data_mode || "本地/归档快照";
+      const lines = [
         "只读预览（尚未写入状态）：",
         `来源：${d.source_label || d.source}`,
+        `数据模式：${modeLabel}`,
         `窗口（UTC）：${d.start_time_utc} → ${d.end_time_utc}`,
         `窗口内新增观测：${d.new_observations} 条（已处理重复跳过 ${d.duplicates_skipped} 条）`,
         `新增物理单元：${d.new_physical_units}（载荷 ${d.new_payload_bytes} 字节）`,
         `预计新增哈希块：${d.projected_new_blocks} · 哈希输出 ${d.projected_new_whitened_bytes} 字节`,
         `现有待消费白化字节：${d.pending_whitened_bytes_now} 字节 · 按当前格式预计最多可映射约 ${d.estimated_max_output_values_after ?? d.estimated_max_dice_digits_after} 个输出（${FORMAT_LABELS[previewFormat] || previewFormat}${rangeText}）`,
         `预计段尾丢弃：${d.projected_discarded_tail_bytes} 字节`,
-        `说明：${d.estimate_note}`
-      ].join("\n");
+      ];
+      if (d.online_fetch) {
+        const of = d.online_fetch;
+        lines.push(`在线快照：抓取 ${of.fetched_at_utc} · 最新观测 ${of.latest_observation_utc} · raw SHA-256 ${String(of.raw_sha256 || "").slice(0, 16)}…`);
+        lines.push(`当前快照覆盖：${d.coverage_start_utc} → ${d.coverage_end_utc}`);
+        if (d.coverage_end_utc && w.endIso < d.coverage_end_utc) {
+          lines.push("提示：当前观测窗口结束早于在线快照最新观测；如需纳入最新观测，请点“刷新在线最新快照并校准观测窗口”。");
+        }
+      }
+      lines.push(`说明：${d.estimate_note}`);
+      msPreviewOut.textContent = lines.join("\n");
     } catch (err) {
       msPreviewOut.textContent = "预览失败：" + (err.message || err);
     } finally {
@@ -676,6 +849,7 @@
     [msInfoField, msStartField, msEndField, msPreviewField].forEach(el => {
       el.style.display = isOther ? "flex" : "none";
     });
+    renderOnlineControlsState();
     formatField.style.display = "flex";
     stateDirField.style.display = isOther ? "flex" : "none";
     dataRootField.style.display = isOther ? "flex" : "none";
@@ -697,7 +871,12 @@
     if (isAnn) {
       formHint.textContent = "纪念时刻：选择具体脉冲星与观察站，按时间锚点生成；输出固定十进制。";
     } else if (isOther) {
-      formHint.textContent = "普通生成（其他物理观测来源）：只读取真实本地观测，按独立持久状态去重；输出格式全局可选，观测不足时拒绝且不提交状态。";
+      const src = currentMsSource();
+      if (src && src.online_supported) {
+        formHint.textContent = "普通生成（其他物理观测来源）：可在线获取 NMDB / GOES 最新公开快照，或关闭在线选项使用本地快照；输出格式全局可选，观测不足时拒绝且不提交状态。";
+      } else {
+        formHint.textContent = "普通生成（归档来源）：仅读取本地/归档快照，不宣称实时；输出格式全局可选，观测不足时拒绝且不提交状态。";
+      }
     } else {
       formHint.textContent = "普通生成（脉冲星）：按所选观察站联网查找公开真实观测；输出格式全局可选，已验证缓存/本地文件仅作后备。";
     }
@@ -706,8 +885,11 @@
     syncVisibility();
     if (isOtherSourceSelected()) {
       const key = stateDirEl.value.trim() + "|" + dataRootEl.value.trim();
-      if (!MS_CATALOG || key !== msCatalogLoadedKey) loadMultisourceCatalog();
-      else renderMsSourceInfo(true);
+      if (!MS_CATALOG || key !== msCatalogLoadedKey) loadMultisourceCatalog(true);
+      else {
+        renderMsSourceInfo(false);
+        renderOnlineControlsState();
+      }
     }
   });
   formatEl.addEventListener("change", () => {
@@ -716,20 +898,36 @@
   });
   normalSourceEl.addEventListener("change", () => {
     const key = stateDirEl.value.trim() + "|" + dataRootEl.value.trim();
+    msPreviewOut.style.display = "none";
     if (isOtherSourceSelected() && (!MS_CATALOG || key !== msCatalogLoadedKey)) {
-      loadMultisourceCatalog();
+      loadMultisourceCatalog(true);
     } else if (isOtherSourceSelected()) {
-      renderMsSourceInfo(true);
+      applyOnlineDefaultsForSelectedSource(true);
     }
     syncVisibility();
+  });
+  onlineFetchEl.addEventListener("change", () => {
+    if (!isOtherSourceSelected() || !currentMsSource() || !currentMsSource().online_supported) return;
+    resetOnlineForSource();
     msPreviewOut.style.display = "none";
+    if (onlineFetchEl.checked) {
+      renderOnlineControlsState();
+      refreshOnlineLatest(true);
+    } else {
+      renderOnlineControlsState();
+      renderMsSourceInfo(true);
+    }
+  });
+  refreshOnlineBtn.addEventListener("click", () => {
+    msPreviewOut.style.display = "none";
+    refreshOnlineLatest(true);
   });
   msPreviewBtn.addEventListener("click", previewMultisource);
   stateDirEl.addEventListener("change", () => {
-    if (isOtherSourceSelected()) loadMultisourceCatalog();
+    if (isOtherSourceSelected()) loadMultisourceCatalog(false);
   });
   dataRootEl.addEventListener("change", () => {
-    if (isOtherSourceSelected()) loadMultisourceCatalog();
+    if (isOtherSourceSelected()) loadMultisourceCatalog(false);
   });
 
   function showError(msg) {
@@ -769,6 +967,8 @@
       const ib = ms.input_batch || {};
       addBadge("多源来源：" + (src.label || ms.source_label || ms.source || "未知"), "ok");
       addBadge("分级：" + (ms.source_tier || src.tier || "?"), ms.source_tier === "A" ? "ok" : "warn");
+      const msDataMode = ms.data_mode || src.data_mode || "local_snapshot";
+      addBadge("数据模式：" + (DATA_MODE_NAMES[msDataMode] || msDataMode), msDataMode === "online_latest_snapshot" ? "ok" : "");
       addBadge("新增观测：" + (ib.new_observations ?? ms.raw_values_ingested_this_call ?? 0) + " 条", "");
       addBadge("哈希块：" + (ms.blocks_hashed_this_call ?? 0) + " 块 / " + (ms.hash_output_bytes_this_call ?? 0) + " B", "");
       const msFormat = ms.out_format || (ms.mapping && ms.mapping.out_format) || "dice";
@@ -782,6 +982,11 @@
       msResultInfo.style.display = "block";
       msResultInfo.textContent = [
         `来源：${src.label || ms.source_label || ms.source}`,
+        `数据模式：${DATA_MODE_NAMES[msDataMode] || msDataMode}`,
+        ...(ms.online_fetch ? [
+          `在线快照：抓取 ${ms.online_fetch.fetched_at_utc} · 最新观测 ${ms.online_fetch.latest_observation_utc}（约 ${Math.round(Number(ms.online_fetch.observation_age_seconds) || 0)} 秒前） · raw SHA-256 ${ms.online_fetch.raw_sha256 || ""}`,
+          `在线快照入口：${ms.online_fetch.source_url || ""} · snapshot=${ms.online_fetch.snapshot_id || ""} · ${ms.online_fetch.cache_reused ? "复用相同内容缓存" : "新写入不可变缓存"}`
+        ] : []),
         `窗口（UTC）：${ms.start_time_utc} → ${ms.end_time_utc}`,
         `本批新增观测 ${ib.new_observations ?? 0} 条（窗口内重复跳过 ${ib.duplicates_skipped_in_window ?? ms.duplicates_skipped_in_window ?? 0} 条）；物理输入载荷 ${ib.payload_bytes_ingested ?? 0} 字节；哈希输出 ${ms.hash_output_bytes_this_call ?? 0} 字节；最终输出 ${ms.digits_generated ?? 0} 个（${msFmtLabel}${msRange}）`,
         `计数器 ${ms.counter_start} → ${ms.counter_end_exclusive}（本批哈希块 ${ms.blocks_hashed_this_call ?? 0}）；待消费白化字节 ${ms.whitened_bytes_pending_after ?? 0}；累计已处理身份 ${ms.total_processed_identities_after ?? 0}`,
@@ -928,6 +1133,8 @@
           showError("IceCube 最大扫描事件数必须是正整数。"); return;
         }
       }
+      const msSrc = currentMsSource();
+      const useOnline = !!(msSrc && msSrc.online_supported && onlineFetchEl.checked);
       payload = {
         mode: "multisource",
         source: msSource,
@@ -935,6 +1142,7 @@
         end_time: w.endIso,
         count: count,
         format: fmt,
+        online: useOnline,
         output_dir: outputDirEl.value.trim() || null,
         state_dir: stateDirEl.value.trim() || null,
         data_root: dataRootEl.value.trim() || null,
