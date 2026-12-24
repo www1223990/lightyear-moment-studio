@@ -119,6 +119,19 @@
     color: #d8e3ff;
   }
   .notice { font-size: 12px; color: var(--muted); margin-top: 12px; }
+  .infobox {
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: #0e1528;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    padding: 11px 12px;
+    font-size: 12px;
+    color: #c4d0f2;
+    line-height: 1.65;
+  }
+  .inline-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .inline-actions button { padding: 8px 14px; font-size: 13px; }
   .errorbox { display: none; border: 1px solid rgba(255,143,156,.55); background: rgba(255,143,156,.08); color: #ffd7dc; border-radius: 11px; padding: 12px; margin-top: 12px; white-space: pre-wrap; word-break: break-word; font-size: 13px; }
   .warningbox { display: none; border: 1px solid rgba(255,207,122,.55); background: rgba(255,207,122,.08); color: #ffe6bb; border-radius: 11px; padding: 12px; margin-top: 10px; font-size: 13px; }
   .footer { color: var(--muted); font-size: 12px; margin-top: 24px; text-align: center; }
@@ -143,15 +156,41 @@
           <select id="mode" name="mode">
             <option value="generate">普通生成（直接从真实观测生成随机数字）</option>
             <option value="anniversary">纪念时刻（按时间锚点生成）</option>
+            <option value="multisource">多源物理观测（NMDB / GOES / Parkes / IceCube）</option>
           </select>
-          <div class="hint">普通生成默认使用在线查找到的真实脉冲星原始观测。</div>
+          <div class="hint">普通生成默认使用在线查找到的真实脉冲星原始观测；多源模式使用统一持久状态接口，只输出骰子序列。</div>
         </div>
-        <div class="field">
+        <div class="field" id="pulsarField">
           <label for="pulsar">脉冲星</label>
           <select id="pulsar" name="pulsar">
             <option value="auto">自动选择（默认主真实源）</option>
           </select>
           <div class="hint">主流程联网查找 CSIRO DAP；已验证缓存和本地文件只作辅助后备。纪念模式的自动选星会按经纬度计算高度角（不是距离）。</div>
+        </div>
+
+        <div class="field" id="msSourceField" style="display:none">
+          <label for="msSource">物理观测来源</label>
+          <select id="msSource"></select>
+          <div class="hint">A 主力：NMDB OULU/APTY、GOES-18 XRS-B；B 历史：Parkes、IceCube；C 有限：NMDB NAIN、GOES-19 XRS-B。分级只表示接入可行性，不代表物理熵已证明。</div>
+        </div>
+        <div class="field full" id="msInfoField" style="display:none">
+          <div class="infobox" id="msInfo">正在加载真实来源目录与持久状态…</div>
+        </div>
+        <div class="field" id="msStartField" style="display:none">
+          <label for="msStartLocal">观测窗口开始（本机时区 → 自动转为 UTC）</label>
+          <input id="msStartLocal" type="datetime-local" step="1">
+          <div class="hint">默认取该来源真实覆盖范围；已处理过的记录会被状态按身份键跳过，不重复输入。</div>
+        </div>
+        <div class="field" id="msEndField" style="display:none">
+          <label for="msEndLocal">观测窗口结束（本机时区 → 自动转为 UTC）</label>
+          <input id="msEndLocal" type="datetime-local" step="1">
+        </div>
+        <div class="field full" id="msPreviewField" style="display:none">
+          <div class="inline-actions">
+            <button type="button" class="ghost" id="msPreviewBtn">检查窗口内新增观测（只读）</button>
+            <span class="hint">预览不会写入状态；缺失分钟不补齐，旧记录不会再次进入输入批次。</span>
+          </div>
+          <pre id="msPreviewOut" style="display:none"></pre>
         </div>
 
         <div class="field full" id="timeField" style="display:none">
@@ -177,7 +216,7 @@
           <input id="count" type="number" min="1" max="1000000" value="100">
         </div>
 
-        <div class="field">
+        <div class="field" id="formatField">
           <label for="format">输出格式</label>
           <select id="format" name="format">
             <option value="decimal">十进制数字（0-9）</option>
@@ -199,7 +238,7 @@
       <details>
         <summary>高级选项（可选）</summary>
         <div class="grid" style="margin-top:14px">
-          <div class="field">
+          <div class="field" id="startIndexField">
             <label for="startIndex">起始位（从 1 开始）</label>
             <input id="startIndex" type="number" min="1" value="1">
           </div>
@@ -207,17 +246,31 @@
             <label for="outputDir">输出文件夹（留空用默认）</label>
             <input id="outputDir" type="text" placeholder="加载默认路径中...">
           </div>
-          <div class="field">
+          <div class="field" id="cacheDirField">
             <label for="cacheDir">下载缓存文件夹（留空用默认）</label>
             <input id="cacheDir" type="text" placeholder="加载默认路径中...">
           </div>
-          <div class="field">
+          <div class="field" id="maxDownloadField">
             <label for="maxDownloadMb">最大自动下载大小（MiB）</label>
             <input id="maxDownloadMb" type="number" min="1" max="4096" value="286">
           </div>
+          <div class="field" id="stateDirField" style="display:none">
+            <label for="stateDir">多源状态文件夹（留空用默认）</label>
+            <input id="stateDir" type="text" placeholder="加载默认路径中...">
+            <div class="hint">独立持久状态：保存计数器、待消费字节和已处理观测身份。不能指向 phase4 历史快照目录。</div>
+          </div>
+          <div class="field" id="dataRootField" style="display:none">
+            <label for="dataRoot">真实观测数据根目录（可选）</label>
+            <input id="dataRoot" type="text" placeholder="留空则用核心仓库根目录中的真实数据文件">
+          </div>
+          <div class="field" id="icecubeField" style="display:none">
+            <label for="icecubeMaxEvents">IceCube 最大扫描事件数</label>
+            <input id="icecubeMaxEvents" type="number" min="1" max="100000" value="64">
+            <div class="hint">仅 IceCube ODF 生效；默认扫描前 64 个事件并明确报告扫描上限。</div>
+          </div>
           <div class="field full">
-            <label class="check"><input id="allowExtrapolation" type="checkbox"> 允许相位外推（仅纪念时刻；结果会被明确标为 phase_extrapolated，绝不冒充锚点时刻实时波形）</label>
-            <label class="check"><input id="offline" type="checkbox"> 离线模式（仅使用已验证的本地/缓存副本，不联网；作为辅助后备）</label>
+            <label class="check" id="allowExtrapLabel"><input id="allowExtrapolation" type="checkbox"> 允许相位外推（仅纪念时刻；结果会被明确标为 phase_extrapolated，绝不冒充锚点时刻实时波形）</label>
+            <label class="check" id="offlineLabel"><input id="offline" type="checkbox"> 离线模式（仅使用已验证的本地/缓存副本，不联网；作为辅助后备）</label>
           </div>
         </div>
       </details>
@@ -242,6 +295,7 @@
   <section class="card result-card" id="resultCard">
     <div class="badges" id="resultBadges"></div>
     <div class="warningbox" id="honestyWarning"></div>
+    <div class="infobox" id="msResultInfo" style="display:none"></div>
     <div class="pathbox">
       <input id="jobDirInput" type="text" readonly>
       <button class="ghost" id="copyBtn" type="button">复制路径</button>
@@ -264,33 +318,203 @@
 <script>
 (function () {
   const $ = (id) => document.getElementById(id);
-  const modeEl = $("mode"), pulsarEl = $("pulsar"), timeField = $("timeField"),
+  const modeEl = $("mode"), pulsarEl = $("pulsar"), pulsarField = $("pulsarField"),
+        timeField = $("timeField"),
         anchorEl = $("anchorLocal"), latEl = $("anchorLat"), lonEl = $("anchorLon"),
-        anniversaryFields = document.querySelectorAll(".anniversary-only"), countEl = $("count"), formatEl = $("format"),
+        anniversaryFields = document.querySelectorAll(".anniversary-only"), countEl = $("count"),
+        formatEl = $("format"), formatField = $("formatField"),
         rangeMinField = $("rangeMinField"), rangeMaxField = $("rangeMaxField"),
         rangeMinEl = $("rangeMin"), rangeMaxEl = $("rangeMax"),
-        startIndexEl = $("startIndex"), outputDirEl = $("outputDir"), cacheDirEl = $("cacheDir"),
-        maxDownloadEl = $("maxDownloadMb"), allowExtrapEl = $("allowExtrapolation"),
-        offlineEl = $("offline"), form = $("jobForm"), submitBtn = $("submitBtn"),
+        startIndexEl = $("startIndex"), startIndexField = $("startIndexField"),
+        outputDirEl = $("outputDir"), cacheDirEl = $("cacheDir"), cacheDirField = $("cacheDirField"),
+        maxDownloadEl = $("maxDownloadMb"), maxDownloadField = $("maxDownloadField"),
+        allowExtrapEl = $("allowExtrapolation"), allowExtrapLabel = $("allowExtrapLabel"),
+        offlineEl = $("offline"), offlineLabel = $("offlineLabel"),
+        msSourceEl = $("msSource"), msSourceField = $("msSourceField"),
+        msInfoField = $("msInfoField"), msInfo = $("msInfo"),
+        msStartField = $("msStartField"), msEndField = $("msEndField"),
+        msStartLocal = $("msStartLocal"), msEndLocal = $("msEndLocal"),
+        msPreviewField = $("msPreviewField"), msPreviewBtn = $("msPreviewBtn"), msPreviewOut = $("msPreviewOut"),
+        stateDirEl = $("stateDir"), stateDirField = $("stateDirField"),
+        dataRootEl = $("dataRoot"), dataRootField = $("dataRootField"),
+        icecubeMaxEl = $("icecubeMaxEvents"), icecubeField = $("icecubeField"),
+        msResultInfo = $("msResultInfo"),
+        form = $("jobForm"), submitBtn = $("submitBtn"),
         formError = $("formError"), progressCard = $("progressCard"), resultCard = $("resultCard"),
         progressTitle = $("progressTitle"), progressPercent = $("progressPercent"),
         progressBar = $("progressBar"), progressStage = $("progressStage"),
         resultBadges = $("resultBadges"), honestyWarning = $("honestyWarning"),
         jobDirInput = $("jobDirInput"), copyBtn = $("copyBtn"), openBtn = $("openBtn"),
-        fileLinks = $("fileLinks"), previewEl = $("preview"), openMessage = $("openMessage");
+        fileLinks = $("fileLinks"), previewEl = $("preview"), openMessage = $("openMessage"),
+        formHint = $("formHint");
   let pollTimer = null;
+  let MS_CATALOG = null;
+  let msCatalogLoadedKey = "";
 
   const STAGE_NAMES = {
     queued: "排队中", starting: "准备参数", resolving_source: "联网查找数据",
     verifying: "校验数据", generating: "生成中", exporting: "导出文件",
+    multisource_loading: "读取真实观测并校验状态", multisource_generating: "去重后白化与映射",
     completed: "已完成", error: "出错"
   };
   const SOURCE_NAMES = {
     downloaded_online: "已联网下载并校验",
     cache_hit_online_checked: "联网查询成功，复用已验证缓存",
     local_repository_fallback: "在线不可用时使用本地已验证副本（辅助后备）",
-    cache_fallback: "在线不可用时使用已验证缓存（辅助后备）"
+    cache_fallback: "在线不可用时使用已验证缓存（辅助后备）",
+    real_local_observation_stateful: "真实本地观测 + 统一持久状态接口"
   };
+
+  function toLocalInputValue(d) {
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function setMsWindowForSource(src) {
+    if (!src || !src.coverage_start_utc || !src.coverage_end_utc) return;
+    const start = new Date(src.coverage_start_utc);
+    const end = new Date(src.coverage_end_utc);
+    if (isNaN(start.getTime()) || isNaN(end.getTime())) return;
+    if (src.source_class !== "time_series") {
+      // Static/event records can have sub-second timestamps; pad by 1 s so the
+      // datetime-local (second precision) window still includes all records.
+      start.setSeconds(start.getSeconds() - 1);
+      end.setSeconds(end.getSeconds() + 1);
+    }
+    msStartLocal.value = toLocalInputValue(start);
+    msEndLocal.value = toLocalInputValue(end);
+  }
+
+  function renderMsSourceInfo(resetWindow) {
+    if (!MS_CATALOG) return;
+    const src = (MS_CATALOG.sources || []).find((s) => s.name === msSourceEl.value);
+    if (!src) { msInfo.textContent = "没有可用的多源观测来源。"; return; }
+    const lines = [];
+    lines.push(`来源：${src.label}  [${src.name}]`);
+    lines.push(`分级：${src.tier} · ${(MS_CATALOG.tiers || {})[src.tier] || ""}`);
+    lines.push(`类别：${src.source_class} · ${src.product_class}`);
+    lines.push(`说明：${src.notes}`);
+    if (src.available) {
+      lines.push(`可用：是 · 当前快照 ${src.observations} 条记录/子积分/事件`);
+      lines.push(`覆盖范围：${src.coverage_start_utc || "?"} → ${src.coverage_end_utc || "?"}`);
+      const q = src.quality || {};
+      const bits = Object.entries(q)
+        .filter(([, v]) => typeof v === "number" || typeof v === "boolean" || typeof v === "string")
+        .map(([k, v]) => `${k}=${v}`);
+      if (bits.length) lines.push(`数据质量计数：${bits.join(" · ")}`);
+    } else {
+      lines.push(`可用：否 · ${src.error || "缺少真实观测文件"}`);
+    }
+    const st = src.state || {};
+    if (st.error) {
+      lines.push(`状态：读取失败 · ${st.error}`);
+    } else if (st.state_exists) {
+      lines.push(`状态：已有独立状态（恢复计数器、待消费队列和已处理身份集合）`);
+      lines.push(`累计：已处理身份 ${st.processed_identities_total ?? 0} · 累计哈希块 ${st.blocks_hashed_total ?? 0} · 累计生成骰子 ${st.total_digits_generated ?? 0} · 待消费白化字节 ${st.whitened_bytes_pending ?? 0}（当前最多约 ${st.max_dice_digits_available_now ?? 0} 位骰子）`);
+    } else {
+      lines.push("状态：尚无状态文件（首次成功运行会在独立状态目录新建）");
+    }
+    lines.push(`状态目录：${(MS_CATALOG.state_dir || "")}`);
+    lines.push(`边界：${MS_CATALOG.honesty || ""}`);
+    msInfo.textContent = lines.join("\n");
+    if (resetWindow) setMsWindowForSource(src);
+  }
+
+  async function loadMultisourceCatalog() {
+    const sd = stateDirEl.value.trim();
+    const dr = dataRootEl.value.trim();
+    const key = sd + "|" + dr;
+    msInfo.textContent = "正在读取真实观测目录与持久状态…";
+    const q = new URLSearchParams();
+    if (sd) q.set("state_dir", sd);
+    if (dr) q.set("data_root", dr);
+    try {
+      const r = await fetch("/api/multisource/sources" + (q.toString() ? "?" + q.toString() : ""));
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "加载多源目录失败");
+      MS_CATALOG = d;
+      msCatalogLoadedKey = key;
+      const prev = msSourceEl.value;
+      msSourceEl.innerHTML = "";
+      for (const s of (d.sources || [])) {
+        const opt = document.createElement("option");
+        opt.value = s.name;
+        opt.textContent = `${s.tier} · ${s.label}${s.available ? " · " + s.observations + " 条" : " · 不可用"}`;
+        msSourceEl.appendChild(opt);
+      }
+      if (prev && (d.sources || []).some((s) => s.name === prev)) msSourceEl.value = prev;
+      else if (d.sources && d.sources.length) msSourceEl.value = d.sources[0].name;
+      msPreviewOut.style.display = "none";
+      renderMsSourceInfo(true);
+      syncVisibility();
+    } catch (err) {
+      msInfo.textContent = "多源目录加载失败：" + (err.message || err);
+    }
+  }
+
+  function getMsWindowUtc() {
+    if (!msSourceEl.value) throw new Error("请选择物理观测来源。");
+    if (!msStartLocal.value || !msEndLocal.value) throw new Error("请填写观测窗口开始与结束时间。");
+    const s = new Date(msStartLocal.value);
+    const e = new Date(msEndLocal.value);
+    if (isNaN(s.getTime()) || isNaN(e.getTime())) throw new Error("观测窗口时间格式无效。");
+    if (e.getTime() < s.getTime()) throw new Error("观测窗口结束时间必须晚于或等于开始时间。");
+    return { startIso: s.toISOString(), endIso: e.toISOString() };
+  }
+
+  async function previewMultisource() {
+    let w;
+    try { w = getMsWindowUtc(); } catch (err) { showError(err.message); return; }
+    showError("");
+    const p = new URLSearchParams({
+      source: msSourceEl.value, start_time: w.startIso, end_time: w.endIso
+    });
+    if (stateDirEl.value.trim()) p.set("state_dir", stateDirEl.value.trim());
+    if (dataRootEl.value.trim()) p.set("data_root", dataRootEl.value.trim());
+    if (msSourceEl.value === "ICECUBE_ODF_QT" && icecubeMaxEl.value.trim()) {
+      p.set("icecube_max_events", icecubeMaxEl.value.trim());
+    }
+    msPreviewBtn.disabled = true;
+    msPreviewOut.style.display = "block";
+    msPreviewOut.textContent = "正在只读检查窗口内的真实新增观测…";
+    try {
+      const r = await fetch("/api/multisource/preview?" + p.toString());
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "预览失败");
+      msPreviewOut.textContent = [
+        "只读预览（尚未写入状态）：",
+        `来源：${d.source_label || d.source}`,
+        `窗口（UTC）：${d.start_time_utc} → ${d.end_time_utc}`,
+        `窗口内新增观测：${d.new_observations} 条（已处理重复跳过 ${d.duplicates_skipped} 条）`,
+        `新增物理单元：${d.new_physical_units}（载荷 ${d.new_payload_bytes} 字节）`,
+        `预计新增哈希块：${d.projected_new_blocks} · 哈希输出 ${d.projected_new_whitened_bytes} 字节`,
+        `现有待消费白化字节：${d.pending_whitened_bytes_now} 字节 · 预计最多可映射骰子约 ${d.estimated_max_dice_digits_after} 位`,
+        `预计段尾丢弃：${d.projected_discarded_tail_bytes} 字节`,
+        `说明：${d.estimate_note}`
+      ].join("\n");
+    } catch (err) {
+      msPreviewOut.textContent = "预览失败：" + (err.message || err);
+    } finally {
+      msPreviewBtn.disabled = false;
+    }
+  }
+
+  async function refreshMsState(source, stateDir) {
+    if (!MS_CATALOG || !source) return;
+    const p = new URLSearchParams({ source });
+    if (stateDir) p.set("state_dir", stateDir);
+    if (dataRootEl.value.trim()) p.set("data_root", dataRootEl.value.trim());
+    try {
+      const r = await fetch("/api/multisource/state?" + p.toString());
+      const st = await r.json();
+      if (!r.ok) return;
+      const row = (MS_CATALOG.sources || []).find((x) => x.name === source);
+      if (row) {
+        row.state = st;
+        if (msSourceEl.value === source) renderMsSourceInfo(false);
+      }
+    } catch (err) { /* state refresh is best-effort UI only */ }
+  }
 
   async function loadCatalog() {
     try {
@@ -314,26 +538,66 @@
       const d = await r.json();
       outputDirEl.placeholder = d.output_dir;
       cacheDirEl.placeholder = d.cache_dir;
+      if (stateDirEl) stateDirEl.placeholder = d.state_dir || "加载默认路径中...";
+      if (dataRootEl) dataRootEl.placeholder = d.data_root || "留空则用核心仓库根目录中的真实数据文件";
       if (!maxDownloadEl.value) maxDownloadEl.value = d.max_download_mb;
     } catch (err) { /* placeholders remain */ }
   }
 
   function syncVisibility() {
     const isAnn = modeEl.value === "anniversary";
+    const isMs = modeEl.value === "multisource";
     timeField.style.display = isAnn ? "flex" : "none";
     anniversaryFields.forEach(el => { el.style.display = isAnn ? "flex" : "none"; });
+    pulsarField.style.display = isMs ? "none" : "flex";
+    [msSourceField, msInfoField, msStartField, msEndField, msPreviewField].forEach(el => {
+      el.style.display = isMs ? "flex" : "none";
+    });
+    formatField.style.display = isMs ? "none" : "flex";
+    stateDirField.style.display = isMs ? "flex" : "none";
+    dataRootField.style.display = isMs ? "flex" : "none";
+    icecubeField.style.display = (isMs && msSourceEl.value === "ICECUBE_ODF_QT") ? "flex" : "none";
+    startIndexField.style.display = isMs ? "none" : "flex";
+    cacheDirField.style.display = isMs ? "none" : "flex";
+    maxDownloadField.style.display = isMs ? "none" : "flex";
+    allowExtrapLabel.style.display = isMs ? "none" : "flex";
+    offlineLabel.style.display = isMs ? "none" : "flex";
     if (isAnn) {
       formatEl.value = "decimal";
+      formatEl.disabled = true;
+    } else if (isMs) {
+      formatEl.value = "dice";
       formatEl.disabled = true;
     } else {
       formatEl.disabled = false;
     }
-    const isRange = formatEl.value === "range";
+    const isRange = !isMs && formatEl.value === "range";
     rangeMinField.style.display = isRange ? "flex" : "none";
     rangeMaxField.style.display = isRange ? "flex" : "none";
+    formHint.textContent = isMs
+      ? "多源模式：只读取真实本地观测，按独立持久状态去重；观测不足时拒绝且不提交状态，不会用重复输入补齐。"
+      : "设定参数后，程序会自动联网查找数据、校验、生成，并把处理好的文件放进输出文件夹。";
   }
-  modeEl.addEventListener("change", syncVisibility);
+  modeEl.addEventListener("change", () => {
+    syncVisibility();
+    if (modeEl.value === "multisource") {
+      const key = stateDirEl.value.trim() + "|" + dataRootEl.value.trim();
+      if (!MS_CATALOG || key !== msCatalogLoadedKey) loadMultisourceCatalog();
+    }
+  });
   formatEl.addEventListener("change", syncVisibility);
+  msSourceEl.addEventListener("change", () => {
+    renderMsSourceInfo(true);
+    syncVisibility();
+    msPreviewOut.style.display = "none";
+  });
+  msPreviewBtn.addEventListener("click", previewMultisource);
+  stateDirEl.addEventListener("change", () => {
+    if (modeEl.value === "multisource") loadMultisourceCatalog();
+  });
+  dataRootEl.addEventListener("change", () => {
+    if (modeEl.value === "multisource") loadMultisourceCatalog();
+  });
 
   function showError(msg) {
     formError.textContent = msg || "";
@@ -362,27 +626,51 @@
     resultCard.style.display = "block";
     resultBadges.innerHTML = "";
     honestyWarning.style.display = "none";
+    msResultInfo.style.display = "none";
     openMessage.textContent = "";
     const h = res.honesty || {};
     const src = res.source || {};
-    addBadge("脉冲星：" + ((res.pulsar || {}).selected || "未知"), "ok");
-    addBadge("数据来源：" + (SOURCE_NAMES[src.source_status] || src.source_status || "已校验"), "ok");
-    if (h.anchor_mode === "observed_window") {
-      addBadge("anchor_mode = observed_window", "ok");
-    } else if (h.anchor_mode === "phase_extrapolated") {
-      addBadge("anchor_mode = phase_extrapolated", "warn");
-      honestyWarning.textContent = "注意：锚点时间不在真实观测覆盖窗口内。输出数字来自真实历史观测块，并通过脉冲周期做了说明性相位外推，绝不是锚点时刻实时录制的原始波形。";
+    const isMs = res.mode === "multisource";
+    if (isMs) {
+      const ms = res.multisource || {};
+      const ib = ms.input_batch || {};
+      addBadge("多源来源：" + (src.label || ms.source_label || ms.source || "未知"), "ok");
+      addBadge("分级：" + (ms.source_tier || src.tier || "?"), ms.source_tier === "A" ? "ok" : "warn");
+      addBadge("新增观测：" + (ib.new_observations ?? ms.raw_values_ingested_this_call ?? 0) + " 条", "");
+      addBadge("哈希块：" + (ms.blocks_hashed_this_call ?? 0) + " 块 / " + (ms.hash_output_bytes_this_call ?? 0) + " B", "");
+      addBadge("骰子输出：" + (ms.digits_generated ?? 0) + " 位", "ok");
+      addBadge("状态：" + (ms.state_existed_before ? "从已有状态恢复" : "新建独立状态"), "ok");
+      honestyWarning.textContent = "诚实边界：只使用持久状态中未处理过的真实观测；不插值、不补齐缺失、不重复旧输入。观测数量、物理输入载荷、哈希输出字节与最终骰子数量分别计量；统计表现、物理熵估计与不可预测性证明是三件不同的事。";
       honestyWarning.style.display = "block";
+      msResultInfo.style.display = "block";
+      msResultInfo.textContent = [
+        `来源：${src.label || ms.source_label || ms.source}`,
+        `窗口（UTC）：${ms.start_time_utc} → ${ms.end_time_utc}`,
+        `本批新增观测 ${ib.new_observations ?? 0} 条（窗口内重复跳过 ${ib.duplicates_skipped_in_window ?? ms.duplicates_skipped_in_window ?? 0} 条）；物理输入载荷 ${ib.payload_bytes_ingested ?? 0} 字节；哈希输出 ${ms.hash_output_bytes_this_call ?? 0} 字节；最终骰子 ${ms.digits_generated ?? 0} 位`,
+        `计数器 ${ms.counter_start} → ${ms.counter_end_exclusive}（本批哈希块 ${ms.blocks_hashed_this_call ?? 0}）；待消费白化字节 ${ms.whitened_bytes_pending_after ?? 0}；累计已处理身份 ${ms.total_processed_identities_after ?? 0}`,
+        `状态文件：${ms.state_file || ""}`
+      ].join("\n");
+      if (ms.source) refreshMsState(ms.source, ms.state_dir);
     } else {
-      addBadge("生成模式：" + (h.generation_mode || "generate"), "ok");
+      addBadge("脉冲星：" + ((res.pulsar || {}).selected || "未知"), "ok");
+      addBadge("数据来源：" + (SOURCE_NAMES[src.source_status] || src.source_status || "已校验"), "ok");
+      if (h.anchor_mode === "observed_window") {
+        addBadge("anchor_mode = observed_window", "ok");
+      } else if (h.anchor_mode === "phase_extrapolated") {
+        addBadge("anchor_mode = phase_extrapolated", "warn");
+        honestyWarning.textContent = "注意：锚点时间不在真实观测覆盖窗口内。输出数字来自真实历史观测块，并通过脉冲周期做了说明性相位外推，绝不是锚点时刻实时录制的原始波形。";
+        honestyWarning.style.display = "block";
+      } else {
+        addBadge("生成模式：" + (h.generation_mode || "generate"), "ok");
+      }
+      if (h.out_format) addBadge("输出格式：" + h.out_format, "");
+      addBadge("expand_mode：" + (h.expand_mode || "direct_extract"), "");
     }
-    if (h.out_format) addBadge("输出格式：" + h.out_format, "");
-    addBadge("expand_mode：" + (h.expand_mode || "direct_extract"), "");
     jobDirInput.value = res.job_dir || "";
 
     fileLinks.innerHTML = "";
     const files = [
-      ["result.txt", "生成结果", res.outputs && res.outputs.result ? res.outputs.result.sha256 : ""],
+      ["result.txt", isMs ? "骰子结果" : "生成结果", res.outputs && res.outputs.result ? res.outputs.result.sha256 : ""],
       ["report.json", "完整报告", res.outputs && res.outputs.report ? res.outputs.report.sha256 : ""],
       ["provenance.json", "来源与参数记录", res.outputs && res.outputs.provenance ? res.outputs.provenance.sha256 : ""],
     ];
@@ -437,6 +725,13 @@
       if (rec.status === "error") {
         submitBtn.disabled = false;
         let msg = rec.error || "生成失败";
+        if (rec.error_details && typeof rec.error_details === "object") {
+          const d = rec.error_details;
+          msg += `\n\n批次详情：请求 ${d.requested_digits ?? "?"} 位，当前可用 ${d.digits_available_from_unprocessed_whitened_bytes ?? "?"} 位；`
+              + `本次新观测 ${d.new_observations ?? 0} 条，哈希块 ${d.blocks_hashed_this_call ?? 0}，`
+              + `状态已提交：${d.state_committed ? "是" : "否"}。`
+              + "\n未使用重复输入、未插值/补齐；请减少位数、扩大真实观测窗口，或等待后续真实新增观测。";
+        }
         if (msg.indexOf("allow_phase_extrapolation") >= 0) {
           msg += "\n\n提示：如果确实需要覆盖窗外结果，请在高级选项勾选“允许相位外推”，生成结果会被明确标为 phase_extrapolated。";
         }
@@ -456,54 +751,85 @@
     showError("");
     if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
     resultCard.style.display = "none";
+    msResultInfo.style.display = "none";
     const mode = modeEl.value;
-    const fmt = formatEl.value;
-    const payload = {
-      mode: mode,
-      pulsar: pulsarEl.value || "auto",
-      count: Number(countEl.value),
-      format: fmt,
-      start_index: Number(startIndexEl.value || 1),
-      allow_phase_extrapolation: allowExtrapEl.checked,
-      offline: offlineEl.checked,
-      output_dir: outputDirEl.value.trim() || null,
-      cache_dir: cacheDirEl.value.trim() || null,
-      max_download_mb: Number(maxDownloadEl.value || 286),
-    };
-    if (mode === "anniversary") {
-      if (!anchorEl.value) { showError("请填写纪念时刻。"); return; }
-      const d = new Date(anchorEl.value);
-      if (isNaN(d.getTime())) { showError("纪念时刻格式无效。"); return; }
-      payload.anchor_time = d.toISOString();
-      const latRaw = latEl.value.trim(), lonRaw = lonEl.value.trim();
-      const hasLat = latRaw !== "", hasLon = lonRaw !== "";
-      if (hasLat !== hasLon) {
-        showError("观测点纬度和经度需要同时填写，或同时留空。");
-        return;
+    let payload;
+    if (mode === "multisource") {
+      let w;
+      try { w = getMsWindowUtc(); } catch (err) { showError(err.message); return; }
+      const count = Number(countEl.value);
+      if (!Number.isInteger(count) || count <= 0) {
+        showError("位数/数量必须是正整数。"); return;
       }
-      if (hasLat) {
-        const lat = Number(latRaw), lon = Number(lonRaw);
-        if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
-          showError("纬度必须是 -90 到 90 之间的数字（北纬为正）。"); return;
+      if (msSourceEl.value === "ICECUBE_ODF_QT" && icecubeMaxEl.value.trim()) {
+        const mx = Number(icecubeMaxEl.value);
+        if (!Number.isInteger(mx) || mx <= 0) {
+          showError("IceCube 最大扫描事件数必须是正整数。"); return;
         }
-        if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
-          showError("经度必须是 -180 到 180 之间的数字（东经为正）。"); return;
+      }
+      payload = {
+        mode: "multisource",
+        source: msSourceEl.value,
+        start_time: w.startIso,
+        end_time: w.endIso,
+        count: count,
+        format: "dice",
+        output_dir: outputDirEl.value.trim() || null,
+        state_dir: stateDirEl.value.trim() || null,
+        data_root: dataRootEl.value.trim() || null,
+      };
+      if (msSourceEl.value === "ICECUBE_ODF_QT" && icecubeMaxEl.value.trim()) {
+        payload.icecube_max_events = Number(icecubeMaxEl.value);
+      }
+    } else {
+      const fmt = formatEl.value;
+      payload = {
+        mode: mode,
+        pulsar: pulsarEl.value || "auto",
+        count: Number(countEl.value),
+        format: fmt,
+        start_index: Number(startIndexEl.value || 1),
+        allow_phase_extrapolation: allowExtrapEl.checked,
+        offline: offlineEl.checked,
+        output_dir: outputDirEl.value.trim() || null,
+        cache_dir: cacheDirEl.value.trim() || null,
+        max_download_mb: Number(maxDownloadEl.value || 286),
+      };
+      if (mode === "anniversary") {
+        if (!anchorEl.value) { showError("请填写纪念时刻。"); return; }
+        const d = new Date(anchorEl.value);
+        if (isNaN(d.getTime())) { showError("纪念时刻格式无效。"); return; }
+        payload.anchor_time = d.toISOString();
+        const latRaw = latEl.value.trim(), lonRaw = lonEl.value.trim();
+        const hasLat = latRaw !== "", hasLon = lonRaw !== "";
+        if (hasLat !== hasLon) {
+          showError("观测点纬度和经度需要同时填写，或同时留空。");
+          return;
         }
-        payload.lat = lat;
-        payload.lon = lon;
-      } else if (payload.pulsar === "auto") {
-        showError("纪念时刻使用“自动选择”时，需要填写观测点纬度和经度；不填请手动选择一颗脉冲星。");
-        return;
+        if (hasLat) {
+          const lat = Number(latRaw), lon = Number(lonRaw);
+          if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+            showError("纬度必须是 -90 到 90 之间的数字（北纬为正）。"); return;
+          }
+          if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
+            showError("经度必须是 -180 到 180 之间的数字（东经为正）。"); return;
+          }
+          payload.lat = lat;
+          payload.lon = lon;
+        } else if (payload.pulsar === "auto") {
+          showError("纪念时刻使用“自动选择”时，需要填写观测点纬度和经度；不填请手动选择一颗脉冲星。");
+          return;
+        }
       }
-    }
-    if (fmt === "range") {
-      payload.range_min = Number(rangeMinEl.value);
-      payload.range_max = Number(rangeMaxEl.value);
-      if (!Number.isInteger(payload.range_min) || !Number.isInteger(payload.range_max) || payload.range_max < payload.range_min) {
-        showError("请填写有效的整数区间（上限 ≥ 下限）。"); return;
+      if (fmt === "range") {
+        payload.range_min = Number(rangeMinEl.value);
+        payload.range_max = Number(rangeMaxEl.value);
+        if (!Number.isInteger(payload.range_min) || !Number.isInteger(payload.range_max) || payload.range_max < payload.range_min) {
+          showError("请填写有效的整数区间（上限 ≥ 下限）。"); return;
+        }
       }
+      if (!Number.isInteger(payload.count) || payload.count <= 0) { showError("位数/数量必须是正整数。"); return; }
     }
-    if (!Number.isInteger(payload.count) || payload.count <= 0) { showError("位数/数量必须是正整数。"); return; }
     submitBtn.disabled = true;
     progressCard.style.display = "block";
     progressTitle.textContent = "正在创建任务...";
@@ -518,7 +844,13 @@
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "创建任务失败");
-      renderProgress({stage: "queued", message: "任务已创建，准备联网查找数据...", percent: 1});
+      renderProgress({
+        stage: "queued",
+        message: mode === "multisource"
+          ? "任务已创建，准备读取真实观测并恢复持久状态..."
+          : "任务已创建，准备联网查找数据...",
+        percent: 1
+      });
       poll(d.job_id);
     } catch (err) {
       submitBtn.disabled = false;
@@ -529,6 +861,7 @@
   loadCatalog();
   loadDefaults();
   syncVisibility();
+  loadMultisourceCatalog();
 })();
 </script>
 </body>

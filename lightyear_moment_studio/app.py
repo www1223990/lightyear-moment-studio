@@ -34,16 +34,84 @@ from urllib.parse import parse_qs, unquote, urlparse
 from lightyear_moment import __version__ as CORE_VERSION
 from lightyear_moment.anchor import load_catalog
 from lightyear_moment.automation import run_job
+from lightyear_moment.multisource import (
+    InsufficientSourceData,
+    MAX_COUNT as MULTISOURCE_MAX_COUNT,
+    OutOfOrderIngestError,
+    SOURCE_NAMES,
+    SOURCE_SPECS,
+    default_state_dir as _default_multisource_state_dir,
+    generate_from_source,
+    preview_source_window,
+    state_summary,
+    source_catalog as multisource_source_catalog,
+)
+from lightyear_moment.multisource.sources import resolve_data_root
 from lightyear_moment.sources.registry import SOURCE_CATALOG, default_cache_dir as _default_cache_dir
 
 from . import __version__ as STUDIO_VERSION
 
 ALLOWED_FILES = {"result.txt", "report.json", "provenance.json"}
 DEFAULT_MAX_DOWNLOAD_MB = 286.0
+STUDIO_MAX_MULTISOURCE_COUNT = min(1_000_000, int(MULTISOURCE_MAX_COUNT))
 
 
 def _now_utc() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _sha256_file(path: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _validate_utc_text(value: Any, label: str) -> str:
+    """Validate an ISO-8601 timestamp; naive values are interpreted as UTC."""
+    text = str(value or "").strip()
+    if not text:
+        raise ValueError(f"多源模式需要填写{label}")
+    probe = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        dt = datetime.fromisoformat(probe.replace(" ", "T"))
+    except ValueError as exc:
+        raise ValueError(f"{label}格式无效，需要 ISO 8601 时间（如 2026-12-24T03:00:00Z）") from exc
+    if dt.tzinfo is None:
+        return text + "Z"
+    return text
+
+
+def multisource_catalog_payload(*, state_dir: Optional[str] = None,
+                                data_root: Optional[str] = None) -> dict[str, Any]:
+    """Real source catalog + per-source durable state summary for the Web UI."""
+    rows = multisource_source_catalog(data_root=data_root)
+    for row in rows:
+        try:
+            row["state"] = state_summary(row["name"], state_dir)
+        except Exception as exc:  # noqa: BLE001
+            row["state"] = {"error": f"{type(exc).__name__}: {exc}"}
+    return {
+        "sources": rows,
+        "source_order": list(SOURCE_NAMES),
+        "tiers": {
+            "A": "主力来源（工程接入优先；不代表物理熵已证明）",
+            "B": "历史真实观测（真实原始记录；静态数据不会凭空新增）",
+            "C": "有限可用（保留接入，不作为主力输入）",
+        },
+        "format": "dice",
+        "format_label": "骰子序列（1-6）",
+        "state_dir": str(Path(state_dir).expanduser().resolve()) if state_dir else str(_default_multisource_state_dir()),
+        "note": (
+            "只读取仓库/数据根目录中的真实观测；按真实时间戳或文件+记录身份去重；"
+            "不插值、不补齐缺失、不重复输入旧观测；观测不足时拒绝且不提交状态。"
+        ),
+        "honesty": (
+            "这里的观测数量、物理输入字节、哈希输出字节与生成数字数量是不同量；"
+            "统计分布、哈希长度和编码长度都不能作为物理熵或不可预测性证明。"),
+    }
 
 
 def catalog_payload() -> dict[str, Any]:
@@ -79,20 +147,103 @@ class JobManager:
     """Thread-safe in-memory job registry for one local user session."""
 
     def __init__(self, *, default_output_dir: Optional[str] = None,
-                 default_cache_dir: Optional[str] = None):
+                 default_cache_dir: Optional[str] = None,
+                 default_state_dir: Optional[str] = None,
+                 default_data_root: Optional[str] = None):
         self.jobs: dict[str, dict[str, Any]] = {}
         self.order: list[str] = []
         self.lock = threading.Lock()
         self.default_output_dir = default_output_dir or str(Path.home() / "LightyearMoment" / "outputs")
         self.default_cache_dir = default_cache_dir or str(_default_cache_dir())
+        self.default_state_dir = default_state_dir or str(_default_multisource_state_dir())
+        self.default_data_root = default_data_root
+
+    def resolve_state_dir(self, raw_value: Any = None,
+                          data_root: Any = None) -> str:
+        """Resolve the persistent multi-source state dir, refusing phase4 snapshots."""
+        value = str(raw_value).strip() if raw_value is not None else ""
+        p = Path(value or self.default_state_dir).expanduser().resolve()
+        root_input = str(data_root).strip() if data_root and str(data_root).strip() else None
+        roots = {resolve_data_root(None)}
+        if self.default_data_root:
+            roots.add(resolve_data_root(self.default_data_root))
+        if root_input:
+            roots.add(resolve_data_root(root_input))
+        for root in roots:
+            forbidden = (Path(root) / "phase4").resolve()
+            try:
+                p.relative_to(forbidden)
+            except ValueError:
+                continue
+            raise ValueError(
+                "多源状态目录必须独立，不能指向 phase4 历史快照目录或其子目录；"
+                "请另选 state_dir（默认 ~/LightyearMoment/multisource_state）。")
+        return str(p)
 
     # ---------------- parameter validation ----------------
+    def _sanitize_multisource_params(self, raw: dict[str, Any]) -> dict[str, Any]:
+        source = str(raw.get("source") or "").strip().upper()
+        if source not in SOURCE_NAMES:
+            raise ValueError(f"source 必须是以下真实来源之一：{', '.join(SOURCE_NAMES)}")
+        start_text = _validate_utc_text(raw.get("start_time"), "起始时间")
+        end_text = _validate_utc_text(raw.get("end_time"), "结束时间")
+        try:
+            from lightyear_moment.multisource.sources import parse_utc
+            if parse_utc(end_text) < parse_utc(start_text):
+                raise ValueError("结束时间必须晚于或等于起始时间")
+        except ValueError as exc:
+            if "结束时间必须" in str(exc):
+                raise
+            raise ValueError(f"时间范围无效：{exc}") from exc
+        out_format = str(raw.get("format") or "dice").strip().lower()
+        if out_format != "dice":
+            raise ValueError("多源模式当前固定输出骰子序列（dice，1-6）")
+        try:
+            count = int(raw.get("count") or 100)
+        except Exception as exc:
+            raise ValueError("位数/数量必须是整数") from exc
+        if count <= 0 or count > STUDIO_MAX_MULTISOURCE_COUNT:
+            raise ValueError(f"多源模式位数/数量必须在 1 到 {STUDIO_MAX_MULTISOURCE_COUNT} 之间")
+        output_dir = raw.get("output_dir")
+        output_dir = str(output_dir).strip() if output_dir else self.default_output_dir
+        data_root = raw.get("data_root")
+        data_root = (str(data_root).strip() or None) if data_root is not None else None
+        state_dir = self.resolve_state_dir(raw.get("state_dir"), data_root)
+        icecube_max_events = raw.get("icecube_max_events")
+        if icecube_max_events in (None, ""):
+            icecube_max_events = None
+        else:
+            try:
+                icecube_max_events = int(icecube_max_events)
+            except Exception as exc:
+                raise ValueError("IceCube 最大扫描事件数必须是整数") from exc
+            if icecube_max_events <= 0 or icecube_max_events > 100_000:
+                raise ValueError("IceCube 最大扫描事件数必须在 1 到 100000 之间")
+        nmdb_mode = str(raw.get("nmdb_mode") or "original_plus_live").strip().lower()
+        if nmdb_mode not in ("original_plus_live", "live_new_only", "live_only"):
+            raise ValueError("nmdb_mode 必须是 original_plus_live、live_new_only 或 live_only")
+        return {
+            "mode": "multisource",
+            "source": source,
+            "start_time": start_text,
+            "end_time": end_text,
+            "count": count,
+            "format": "dice",
+            "output_dir": output_dir,
+            "state_dir": state_dir,
+            "data_root": data_root,
+            "icecube_max_events": icecube_max_events,
+            "nmdb_mode": nmdb_mode,
+        }
+
     def _sanitize_params(self, raw: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(raw, dict):
             raise ValueError("请求体必须是 JSON 对象")
         mode = str(raw.get("mode") or "generate").strip().lower()
-        if mode not in ("generate", "anniversary"):
-            raise ValueError("mode 必须是 generate 或 anniversary")
+        if mode not in ("generate", "anniversary", "multisource"):
+            raise ValueError("mode 必须是 generate、anniversary 或 multisource")
+        if mode == "multisource":
+            return self._sanitize_multisource_params(raw)
         out_format = str(raw.get("format") or "decimal").strip().lower()
         if out_format not in ("decimal", "dice", "range"):
             raise ValueError("format 必须是 decimal、dice 或 range")
@@ -185,6 +336,7 @@ class JobManager:
             "progress": {"stage": "queued", "message": "任务已排队", "percent": 0},
             "result": None,
             "error": None,
+            "error_details": None,
         }
         with self.lock:
             self.jobs[job_id] = record
@@ -213,38 +365,246 @@ class JobManager:
                 self.jobs[job_id]["progress"] = {
                     "stage": "starting", "message": "任务启动中", "percent": 1}
         try:
-            result = run_job(
-                mode=params["mode"],
-                pulsar=params["pulsar"],
-                anchor_time=params["anchor_time"],
-                count=params["count"],
-                out_format=params["format"],
-                range_min=params["range_min"],
-                range_max=params["range_max"],
-                start_index=params["start_index"],
-                allow_phase_extrapolation=params["allow_phase_extrapolation"],
-                lat=params["lat"],
-                lon=params["lon"],
-                output_dir=params["output_dir"],
-                cache_dir=params["cache_dir"],
-                online=params["online"],
-                allow_local_fallback=params["allow_local_fallback"],
-                max_download_bytes=int(params["max_download_mb"] * 1024 * 1024),
-                retries=3,
-                timeout=120.0,
-                progress=progress,
-            )
+            if params.get("mode") == "multisource":
+                result = self._run_multisource(job_id, params, progress)
+            else:
+                result = run_job(
+                    mode=params["mode"],
+                    pulsar=params["pulsar"],
+                    anchor_time=params["anchor_time"],
+                    count=params["count"],
+                    out_format=params["format"],
+                    range_min=params["range_min"],
+                    range_max=params["range_max"],
+                    start_index=params["start_index"],
+                    allow_phase_extrapolation=params["allow_phase_extrapolation"],
+                    lat=params["lat"],
+                    lon=params["lon"],
+                    output_dir=params["output_dir"],
+                    cache_dir=params["cache_dir"],
+                    online=params["online"],
+                    allow_local_fallback=params["allow_local_fallback"],
+                    max_download_bytes=int(params["max_download_mb"] * 1024 * 1024),
+                    retries=3,
+                    timeout=120.0,
+                    progress=progress,
+                )
             with self.lock:
                 rec = self.jobs[job_id]
                 rec["status"] = "completed"
                 rec["result"] = result
                 rec["progress"] = {"stage": "completed", "message": "生成完成", "percent": 100}
         except Exception as exc:  # noqa: BLE001
+            details = getattr(exc, "details", None) if isinstance(exc, InsufficientSourceData) else None
             with self.lock:
                 rec = self.jobs[job_id]
                 rec["status"] = "error"
                 rec["error"] = str(exc)
+                rec["error_details"] = copy.deepcopy(details) if isinstance(details, dict) else None
                 rec["progress"] = {"stage": "error", "message": str(exc), "percent": 100}
+
+    def _make_multisource_job_dir(self, params: dict[str, Any]) -> Path:
+        base = Path(params["output_dir"]).expanduser().resolve()
+        base.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stem = f"{stamp}_multisource_{params['source']}_{params['count']}"
+        candidate = base / stem
+        n = 2
+        while candidate.exists():
+            candidate = base / f"{stem}_{n}"
+            n += 1
+        return candidate
+
+    def _run_multisource(self, job_id: str, params: dict[str, Any],
+                         progress) -> dict[str, Any]:
+        source = params["source"]
+        spec = SOURCE_SPECS[source]
+        progress({
+            "stage": "multisource_loading",
+            "message": f"读取 {spec.label} 真实观测，按持久状态去重并校验缺口…",
+            "percent": 15,
+        })
+        kwargs: dict[str, Any] = {
+            "state_dir": params["state_dir"],
+            "nmdb_mode": params["nmdb_mode"],
+        }
+        if params.get("data_root"):
+            kwargs["data_root"] = params["data_root"]
+        if params.get("icecube_max_events") is not None and source == "ICECUBE_ODF_QT":
+            kwargs["icecube_max_events"] = int(params["icecube_max_events"])
+        progress({
+            "stage": "multisource_generating",
+            "message": "使用未处理的真实新观测进行白化与骰子映射（不重复输入、不补齐）…",
+            "percent": 55,
+        })
+        ms = generate_from_source(
+            source, params["start_time"], params["end_time"],
+            count=int(params["count"]), **kwargs,
+        )
+        progress({"stage": "exporting", "message": "写入结果文件、完整报告与来源参数记录…", "percent": 85})
+        job_dir = self._make_multisource_job_dir(params)
+        job_dir.mkdir(parents=True, exist_ok=True)
+        result_path = job_dir / "result.txt"
+        report_path = job_dir / "report.json"
+        provenance_path = job_dir / "provenance.json"
+
+        text = str(ms["text"])
+        result_path.write_text(text, encoding="utf-8")
+        result_sha = _sha256_file(result_path)
+
+        report_core = {k: v for k, v in ms.items() if k not in ("digits", "text")}
+        report = {
+            "schema": "lightyear-moment.multisource-report/v1",
+            "generated_at_utc": _now_utc(),
+            "studio_version": STUDIO_VERSION,
+            "core_version": CORE_VERSION,
+            "result": report_core,
+            "text_preview": text[:200],
+            "text_length": len(text),
+        }
+        report_path.write_text(
+            json.dumps(report, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+        report_sha = _sha256_file(report_path)
+
+        progress({"stage": "exporting", "message": "写入 provenance.json 与状态摘要…", "percent": 94})
+        state_after = state_summary(source, params["state_dir"])
+        provenance = {
+            "schema": "lightyear-moment.multisource-provenance/v1",
+            "package": "lightyear_moment_studio",
+            "package_version": STUDIO_VERSION,
+            "core_version": CORE_VERSION,
+            "created_at_utc": _now_utc(),
+            "job": {
+                "mode": "multisource",
+                "source": source,
+                "source_label": spec.label,
+                "source_tier": spec.tier,
+                "source_class": spec.source_class,
+                "product_class": spec.product_class,
+                "start_time_utc": ms["start_time_utc"],
+                "end_time_utc": ms["end_time_utc"],
+                "count": int(ms["digits_generated"]),
+                "format": "dice",
+                "output_dir": str(job_dir.parent),
+                "job_dir": str(job_dir),
+                "state_dir": str(params["state_dir"]),
+                "data_root": params.get("data_root"),
+                "nmdb_mode": params["nmdb_mode"],
+                "icecube_max_events": params.get("icecube_max_events"),
+            },
+            "input_batch": ms["input_batch"],
+            "generation": {
+                "digits_generated": int(ms["digits_generated"]),
+                "counter_start": ms["counter_start"],
+                "counter_end_exclusive": ms["counter_end_exclusive"],
+                "blocks_hashed_this_call": ms["blocks_hashed_this_call"],
+                "raw_bytes_hashed_this_call": int(ms["blocks_hashed_this_call"]) * 64,
+                "hash_output_bytes_this_call": ms["hash_output_bytes_this_call"],
+                "whitened_bytes_available": ms["whitened_bytes_available"],
+                "whitened_bytes_consumed": ms["whitened_bytes_consumed"],
+                "whitened_bytes_pending_after": ms["whitened_bytes_pending_after"],
+                "pending_raw_bytes_after": ms["pending_raw_bytes_after"],
+                "segments_started_this_call": ms["segments_started_this_call"],
+                "discarded_segment_tail_bytes_this_call": ms["discarded_segment_tail_bytes_this_call"],
+                "state_existed_before": ms["state_existed_before"],
+                "state_committed": ms["state_committed"],
+                "output_sha256": ms["output_sha256"],
+                "mapping": ms["mapping"],
+            },
+            "state_file": ms["state_file"],
+            "state_after": state_after,
+            "source_quality": ms["source_quality"],
+            "source_meta": ms["source_meta"],
+            "algorithm": ms["algorithm"],
+            "honesty": {
+                **ms["honesty"],
+                "physical_entropy_proven": False,
+                "unpredictability_proven": False,
+                "note": (
+                    "输入观测数/物理字节、哈希输出字节与最终骰子数量分别计量，互不替代；"
+                    "统计表现、物理熵估计与不可预测性证明是三件不同的事。"),
+            },
+            "outputs": {
+                "result": {"name": "result.txt", "path": "result.txt", "sha256": result_sha,
+                           "size_bytes": result_path.stat().st_size},
+                "report": {"name": "report.json", "path": "report.json", "sha256": report_sha,
+                           "size_bytes": report_path.stat().st_size},
+                "provenance": {"name": "provenance.json", "path": "provenance.json"},
+            },
+            "raw_observation_content_present": False,
+            "private_salt_present": False,
+            "public_repro_salt_is_secret": False,
+        }
+        provenance_path.write_text(
+            json.dumps(provenance, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+        prov_sha = _sha256_file(provenance_path)
+
+        outputs = {
+            "result": {"name": "result.txt", "path": str(result_path), "sha256": result_sha,
+                       "size_bytes": result_path.stat().st_size},
+            "report": {"name": "report.json", "path": str(report_path), "sha256": report_sha,
+                       "size_bytes": report_path.stat().st_size},
+            "provenance": {"name": "provenance.json", "path": str(provenance_path),
+                           "sha256": prov_sha, "size_bytes": provenance_path.stat().st_size},
+        }
+        return {
+            "ok": True,
+            "mode": "multisource",
+            "job_dir": str(job_dir),
+            "files": {
+                "result": str(result_path),
+                "report": str(report_path),
+                "provenance": str(provenance_path),
+            },
+            "outputs": outputs,
+            "source": {
+                "name": source,
+                "label": spec.label,
+                "tier": spec.tier,
+                "source_class": spec.source_class,
+                "product_class": spec.product_class,
+                "source_status": "real_local_observation_stateful",
+            },
+            "multisource": {
+                "source": source,
+                "source_tier": spec.tier,
+                "source_class": spec.source_class,
+                "source_label": spec.label,
+                "start_time_utc": ms["start_time_utc"],
+                "end_time_utc": ms["end_time_utc"],
+                "digits_generated": int(ms["digits_generated"]),
+                "text_length": len(text),
+                "output_sha256": ms["output_sha256"],
+                "input_batch": ms["input_batch"],
+                "counter_start": ms["counter_start"],
+                "counter_end_exclusive": ms["counter_end_exclusive"],
+                "blocks_hashed_this_call": ms["blocks_hashed_this_call"],
+                "hash_output_bytes_this_call": ms["hash_output_bytes_this_call"],
+                "whitened_bytes_available": ms["whitened_bytes_available"],
+                "whitened_bytes_consumed": ms["whitened_bytes_consumed"],
+                "whitened_bytes_pending_after": ms["whitened_bytes_pending_after"],
+                "pending_raw_bytes_after": ms["pending_raw_bytes_after"],
+                "segments_started_this_call": ms["segments_started_this_call"],
+                "discarded_segment_tail_bytes_this_call": ms["discarded_segment_tail_bytes_this_call"],
+                "raw_values_ingested_this_call": ms["raw_values_ingested_this_call"],
+                "duplicates_skipped_in_window": ms["duplicates_skipped_in_window"],
+                "total_digits_generated_after": ms["total_digits_generated_after"],
+                "total_processed_identities_after": ms["total_processed_identities_after"],
+                "state_file": ms["state_file"],
+                "state_dir": ms["state_dir"],
+                "state_existed_before": ms["state_existed_before"],
+                "state_committed": ms["state_committed"],
+            },
+            "honesty": {
+                **ms["honesty"],
+                "physical_entropy_proven": False,
+                "unpredictability_proven": False,
+                "note": (
+                    "输入观测数/物理字节、哈希输出字节与最终骰子数量分别计量，互不替代；"
+                    "统计表现、物理熵估计与不可预测性证明是三件不同的事。"),
+            },
+            "text_preview": text[:200],
+        }
 
     def get(self, job_id: str) -> Optional[dict[str, Any]]:
         with self.lock:
@@ -258,13 +618,15 @@ class JobManager:
                 r = self.jobs.get(jid)
                 if not r:
                     continue
+                res = r.get("result") or {}
                 out.append({
                     "job_id": r["job_id"], "status": r["status"],
                     "created_at_utc": r["created_at_utc"],
                     "mode": r["params"].get("mode"),
-                    "pulsar": (r.get("result") or {}).get("pulsar", {}).get("selected")
+                    "source": r["params"].get("source") or (res.get("source") or {}).get("name"),
+                    "pulsar": (res.get("pulsar") or {}).get("selected")
                               or r["params"].get("pulsar"),
-                    "job_dir": (r.get("result") or {}).get("job_dir"),
+                    "job_dir": res.get("job_dir"),
                 })
             return out[:20]
 
@@ -374,8 +736,84 @@ def make_handler(manager: JobManager):
                 self._send_json(200, {
                     "output_dir": manager.default_output_dir,
                     "cache_dir": manager.default_cache_dir,
+                    "state_dir": manager.default_state_dir,
+                    "data_root": manager.default_data_root,
                     "max_download_mb": DEFAULT_MAX_DOWNLOAD_MB,
+                    "multisource_max_count": STUDIO_MAX_MULTISOURCE_COUNT,
                 })
+                return
+            if path == "/api/multisource/sources":
+                qs = parse_qs(parsed.query)
+                try:
+                    raw_state = (qs.get("state_dir") or [""])[0]
+                    raw_root = (qs.get("data_root") or [""])[0]
+                    data_root = raw_root.strip() or manager.default_data_root
+                    state_dir = manager.resolve_state_dir(raw_state, data_root)
+                    payload = multisource_catalog_payload(state_dir=state_dir, data_root=data_root)
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+                    return
+                self._send_json(200, payload)
+                return
+            if path == "/api/multisource/state":
+                qs = parse_qs(parsed.query)
+                source = str((qs.get("source") or [""])[0]).strip().upper()
+                if source not in SOURCE_NAMES:
+                    self._send_json(400, {"error": f"source 必须是：{', '.join(SOURCE_NAMES)}"})
+                    return
+                try:
+                    raw_state = (qs.get("state_dir") or [""])[0]
+                    raw_root = (qs.get("data_root") or [""])[0]
+                    data_root = raw_root.strip() or manager.default_data_root
+                    state_dir = manager.resolve_state_dir(raw_state, data_root)
+                    summary = state_summary(source, state_dir)
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+                    return
+                spec = SOURCE_SPECS[source]
+                summary.update({
+                    "source": source, "source_label": spec.label,
+                    "tier": spec.tier, "source_class": spec.source_class,
+                })
+                self._send_json(200, summary)
+                return
+            if path == "/api/multisource/preview":
+                qs = parse_qs(parsed.query)
+                source = str((qs.get("source") or [""])[0]).strip().upper()
+                if source not in SOURCE_NAMES:
+                    self._send_json(400, {"error": f"source 必须是：{', '.join(SOURCE_NAMES)}"})
+                    return
+                try:
+                    start_text = _validate_utc_text((qs.get("start_time") or [""])[0], "起始时间")
+                    end_text = _validate_utc_text((qs.get("end_time") or [""])[0], "结束时间")
+                    raw_state = (qs.get("state_dir") or [""])[0]
+                    raw_root = (qs.get("data_root") or [""])[0]
+                    data_root = raw_root.strip() or manager.default_data_root
+                    state_dir = manager.resolve_state_dir(raw_state, data_root)
+                    raw_max = (qs.get("icecube_max_events") or [""])[0].strip()
+                    max_events = int(raw_max) if raw_max else None
+                    if max_events is not None and (max_events <= 0 or max_events > 100_000):
+                        raise ValueError("IceCube 最大扫描事件数必须在 1 到 100000 之间")
+                    prev = preview_source_window(
+                        source, start_text, end_text,
+                        state_dir=state_dir, data_root=data_root,
+                        nmdb_mode="original_plus_live", icecube_max_events=max_events,
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json(400, {"error": f"{type(exc).__name__}: {exc}"})
+                    return
+                prev["source_label"] = SOURCE_SPECS[source].label
+                prev["tier"] = SOURCE_SPECS[source].tier
+                self._send_json(200, prev)
                 return
             if path == "/api/jobs":
                 self._send_json(200, {"jobs": manager.list()})
@@ -452,8 +890,12 @@ class StudioServer(ThreadingHTTPServer):
 
 def create_server(host: str = "127.0.0.1", port: int = 8765, *,
                   default_output_dir: Optional[str] = None,
-                  default_cache_dir: Optional[str] = None) -> StudioServer:
-    manager = JobManager(default_output_dir=default_output_dir, default_cache_dir=default_cache_dir)
+                  default_cache_dir: Optional[str] = None,
+                  default_state_dir: Optional[str] = None,
+                  default_data_root: Optional[str] = None) -> StudioServer:
+    manager = JobManager(
+        default_output_dir=default_output_dir, default_cache_dir=default_cache_dir,
+        default_state_dir=default_state_dir, default_data_root=default_data_root)
     return StudioServer((host, int(port)), make_handler(manager), manager)
 
 
@@ -466,11 +908,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--no-browser", action="store_true", help="do not open the browser automatically")
     ap.add_argument("--output-dir", default=None, help="default base output folder")
     ap.add_argument("--cache-dir", default=None, help="download cache folder")
+    ap.add_argument("--state-dir", default=None, help="multi-source persistent state folder")
+    ap.add_argument("--data-root", default=None, help="multi-source observation data root (defaults to core repo root)")
     ap.add_argument("--version", action="version", version=f"%(prog)s {STUDIO_VERSION}")
     args = ap.parse_args(argv)
     try:
         srv = create_server(args.host, args.port, default_output_dir=args.output_dir,
-                            default_cache_dir=args.cache_dir)
+                            default_cache_dir=args.cache_dir, default_state_dir=args.state_dir,
+                            default_data_root=args.data_root)
     except OSError as exc:
         print(f"ERROR: cannot bind {args.host}:{args.port}: {exc}. Try --port 0 or another port.",
               file=sys.stderr)
@@ -483,7 +928,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f"  core       : lightyear_moment {CORE_VERSION}")
     print(f"  output dir : {srv.manager.default_output_dir}")
     print(f"  cache dir  : {srv.manager.default_cache_dir}")
-    print("  数据获取    : 联网优先（CSIRO DAP），已验证缓存/本地文件仅作后备")
+    print(f"  state dir  : {srv.manager.default_state_dir}")
+    print("  数据获取    : 联网优先（CSIRO DAP），已验证缓存/本地文件仅作后备；多源模式读取真实本地观测")
     print("  按 Ctrl+C 停止本地服务")
     print("=" * 78)
     if not args.no_browser:

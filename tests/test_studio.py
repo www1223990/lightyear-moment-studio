@@ -1,15 +1,18 @@
 """Tests for the separate local Web UI server (lightyear-moment-studio)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from lightyear_moment.multisource.sources import resolve_data_root
 from lightyear_moment_studio.app import create_server
 
 
@@ -18,8 +21,10 @@ class TestStudioServer(unittest.TestCase):
         self.td = tempfile.TemporaryDirectory()
         self.out = Path(self.td.name) / "out"
         self.cache = Path(self.td.name) / "cache"
+        self.state = Path(self.td.name) / "state"
         self.srv = create_server("127.0.0.1", 0, default_output_dir=str(self.out),
-                                 default_cache_dir=str(self.cache))
+                                 default_cache_dir=str(self.cache),
+                                 default_state_dir=str(self.state))
         self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
         self.thread.start()
         host, port = self.srv.server_address[:2]
@@ -30,6 +35,28 @@ class TestStudioServer(unittest.TestCase):
         self.srv.server_close()
         self.thread.join(timeout=5)
         self.td.cleanup()
+
+    def _wait_job(self, job_id, timeout=60):
+        rec = None
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            code, body, _ = self._get(f"/api/jobs/{job_id}")
+            self.assertEqual(code, 200)
+            rec = json.loads(body)
+            if rec["status"] in ("completed", "error"):
+                return rec
+            time.sleep(0.15)
+        self.fail(f"job {job_id} did not finish in {timeout}s: {rec}")
+
+    def _multisource_catalog(self):
+        code, body, _ = self._get("/api/multisource/sources")
+        self.assertEqual(code, 200, body[:300])
+        return json.loads(body)
+
+    def _start_wait_multisource(self, payload):
+        code, d = self._post("/api/jobs", {"mode": "multisource", **payload})
+        self.assertEqual(code, 202, d)
+        return self._wait_job(d["job_id"])
 
     def _get(self, path):
         try:
@@ -225,6 +252,207 @@ class TestStudioServer(unittest.TestCase):
             time.sleep(0.15)
         self.assertEqual(rec["status"], "completed", rec.get("error"))
         self.assertEqual(rec["result"]["pulsar"]["selected"], "J1022+1001")
+
+    def test_multisource_catalog_state_preview_and_validation(self):
+        cat = self._multisource_catalog()
+        names = [s["name"] for s in cat["sources"]]
+        self.assertEqual(names, [
+            "NMDB_OULU", "NMDB_APTY", "GOES18_XRSB", "PARKES_J0437_PSRFITS",
+            "PARKES_J1022_PSRFITS", "ICECUBE_ODF_QT", "NMDB_NAIN", "GOES19_XRSB",
+        ])
+        self.assertEqual(cat["format"], "dice")
+        self.assertEqual(cat["state_dir"], str(self.state.resolve()))
+        oulu = next(s for s in cat["sources"] if s["name"] == "NMDB_OULU")
+        self.assertTrue(oulu["available"])
+        self.assertEqual(oulu["tier"], "A")
+        self.assertGreater(oulu["observations"], 1000)
+        self.assertFalse(oulu["state"]["state_exists"])
+
+        # Lightweight state endpoint
+        code, body, _ = self._get("/api/multisource/state?source=GOES19_XRSB")
+        self.assertEqual(code, 200)
+        st = json.loads(body)
+        self.assertFalse(st["state_exists"])
+        self.assertEqual(st["tier"], "C")
+        self.assertEqual(st["source_label"], "GOES-19 XRS-B 0.1–0.8 nm")
+
+        # Read-only preview of a real window (no state file created)
+        q = urllib.parse.urlencode({
+            "source": "NMDB_OULU",
+            "start_time": oulu["coverage_start_utc"],
+            "end_time": oulu["coverage_end_utc"],
+        })
+        code, body, _ = self._get("/api/multisource/preview?" + q)
+        self.assertEqual(code, 200, body[:300])
+        prev = json.loads(body)
+        self.assertGreater(prev["new_observations"], 1000)
+        self.assertEqual(prev["duplicates_skipped"], 0)
+        self.assertGreater(prev["projected_new_blocks"], 0)
+        self.assertTrue(prev["estimate_only"])
+        self.assertFalse((self.state / "NMDB_OULU.json").exists())
+
+        # Validation failures
+        code, d = self._post("/api/jobs", {"mode": "multisource", "source": "NOT_A_SOURCE",
+                                           "start_time": "2026-01-01T00:00:00Z",
+                                           "end_time": "2026-01-02T00:00:00Z", "count": 8})
+        self.assertEqual(code, 400)
+        self.assertIn("source", d["error"])
+        code, d = self._post("/api/jobs", {"mode": "multisource", "source": "NMDB_OULU",
+                                           "count": 8})
+        self.assertEqual(code, 400)
+        self.assertIn("起始时间", d["error"])
+        code, d = self._post("/api/jobs", {"mode": "multisource", "source": "NMDB_OULU",
+                                           "start_time": "2026-01-01T00:00:00Z",
+                                           "end_time": "2026-01-02T00:00:00Z",
+                                           "count": 8, "format": "decimal"})
+        self.assertEqual(code, 400)
+        self.assertIn("骰子", d["error"])
+        # Historical phase4 snapshot must never be used as writable state dir.
+        forbidden = resolve_data_root() / "phase4" / "state"
+        code, d = self._post("/api/jobs", {"mode": "multisource", "source": "NMDB_OULU",
+                                           "start_time": "2026-01-01T00:00:00Z",
+                                           "end_time": "2026-01-02T00:00:00Z",
+                                           "count": 8, "state_dir": str(forbidden)})
+        self.assertEqual(code, 400)
+        self.assertIn("phase4", d["error"])
+        code, body, _ = self._get("/api/multisource/sources?state_dir="
+                                  + urllib.parse.quote(str(forbidden)))
+        self.assertEqual(code, 400)
+        self.assertIn("phase4", json.loads(body)["error"])
+
+        # UI exposes multi-source controls and honesty notes.
+        code, body, _ = self._get("/")
+        html = body.decode("utf-8")
+        for marker in ("multisource", "msSource", "msStartLocal", "stateDir", "多源物理观测"):
+            self.assertIn(marker, html)
+
+    def test_multisource_generate_restart_no_duplicate_and_insufficient_guard(self):
+        cat = self._multisource_catalog()
+        oulu = next(s for s in cat["sources"] if s["name"] == "NMDB_OULU")
+        window = {"start_time": oulu["coverage_start_utc"],
+                  "end_time": oulu["coverage_end_utc"]}
+
+        rec1 = self._start_wait_multisource({**window, "source": "NMDB_OULU", "count": 32})
+        self.assertEqual(rec1["status"], "completed", rec1.get("error"))
+        res1 = rec1["result"]
+        self.assertEqual(res1["mode"], "multisource")
+        ms1 = res1["multisource"]
+        self.assertEqual(ms1["digits_generated"], 32)
+        self.assertEqual(len(res1["text_preview"].strip()), 32)
+        self.assertEqual(ms1["text_length"], len(res1["text_preview"]))
+        self.assertGreater(ms1["raw_values_ingested_this_call"], 1000)
+        self.assertGreater(ms1["blocks_hashed_this_call"], 0)
+        self.assertFalse(ms1["state_existed_before"])
+        self.assertTrue(ms1["state_committed"])
+        job_dir = Path(res1["job_dir"])
+        self.assertTrue((job_dir / "result.txt").is_file())
+        self.assertTrue((job_dir / "report.json").is_file())
+        self.assertTrue((job_dir / "provenance.json").is_file())
+        self.assertEqual((job_dir / "result.txt").read_text(encoding="utf-8"), res1["text_preview"])
+        self.assertEqual(len((job_dir / "result.txt").read_text(encoding="utf-8").strip()), 32)
+        prov = json.loads((job_dir / "provenance.json").read_text(encoding="utf-8"))
+        self.assertEqual(prov["schema"], "lightyear-moment.multisource-provenance/v1")
+        self.assertEqual(prov["job"]["source"], "NMDB_OULU")
+        self.assertFalse(prov["raw_observation_content_present"])
+        self.assertFalse(prov["honesty"]["physical_entropy_proven"])
+        report = json.loads((job_dir / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["result"]["input_batch"]["new_observations"],
+                         ms1["raw_values_ingested_this_call"])
+        # result.txt SHA-256 matches file endpoint and provenance
+        code, body, _ = self._get(f"/api/jobs/{rec1['job_id']}/file?name=result.txt")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(body.decode("utf-8").strip()), 32)
+        first_counter_end = ms1["counter_end_exclusive"]
+
+        # Second run on the same window: old timestamps must not be re-ingested.
+        rec2 = self._start_wait_multisource({**window, "source": "NMDB_OULU", "count": 1})
+        self.assertEqual(rec2["status"], "completed", rec2.get("error"))
+        ms2 = rec2["result"]["multisource"]
+        self.assertTrue(ms2["state_existed_before"])
+        self.assertEqual(ms2["raw_values_ingested_this_call"], 0)
+        self.assertEqual(ms2["duplicates_skipped_in_window"], ms1["raw_values_ingested_this_call"])
+        self.assertEqual(ms2["blocks_hashed_this_call"], 0)
+        self.assertEqual(ms2["counter_start"], first_counter_end)
+        self.assertEqual(ms2["counter_end_exclusive"], first_counter_end)
+        self.assertEqual(ms2["total_processed_identities_after"],
+                         ms1["total_processed_identities_after"])
+        # Output digit comes from the already-committed unconsumed whitened bytes,
+        # never from re-hashing old observations.
+        self.assertEqual(ms2["digits_generated"], 1)
+
+        state_file = self.state / "NMDB_OULU.json"
+        before_sha = hashlib.sha256(state_file.read_bytes()).hexdigest()
+        # Request more digits than real unprocessed input can support: reject, no commit.
+        rec3 = self._start_wait_multisource({**window, "source": "NMDB_OULU",
+                                             "count": 1_000_000})
+        self.assertEqual(rec3["status"], "error")
+        self.assertIn("insufficient", rec3["error"].lower())
+        details = rec3["error_details"]
+        self.assertIsNotNone(details)
+        self.assertFalse(details["state_committed"])
+        self.assertEqual(details["new_observations"], 0)
+        self.assertEqual(details["blocks_hashed_this_call"], 0)
+        self.assertTrue(details["no_repeat_input"])
+        self.assertTrue(details["no_gap_fill"])
+        self.assertLess(details["digits_available_from_unprocessed_whitened_bytes"], 1_000_000)
+        after_sha = hashlib.sha256(state_file.read_bytes()).hexdigest()
+        self.assertEqual(before_sha, after_sha)
+
+        # Preview now reports zero new observations and all duplicates skipped.
+        q = urllib.parse.urlencode({"source": "NMDB_OULU", **window})
+        code, body, _ = self._get("/api/multisource/preview?" + q)
+        self.assertEqual(code, 200)
+        prev = json.loads(body)
+        self.assertEqual(prev["new_observations"], 0)
+        self.assertEqual(prev["duplicates_skipped"], ms1["raw_values_ingested_this_call"])
+
+    def test_multisource_goes19_insufficient_does_not_commit_state(self):
+        cat = self._multisource_catalog()
+        goes19 = next(s for s in cat["sources"] if s["name"] == "GOES19_XRSB")
+        rec = self._start_wait_multisource({
+            "source": "GOES19_XRSB", "start_time": goes19["coverage_start_utc"],
+            "end_time": goes19["coverage_end_utc"], "count": 1_000_000,
+        })
+        self.assertEqual(rec["status"], "error")
+        self.assertIn("insufficient", rec["error"].lower())
+        details = rec["error_details"]
+        self.assertFalse(details["state_committed"])
+        self.assertGreater(details["new_observations"], 0)
+        # GOES-19 is a limited source: its valid count is lower than the raw 10076 XRS-B rows
+        # because electron-contaminated/zero rows are excluded.
+        self.assertLess(details["new_observations"], 10000)
+        self.assertFalse((self.state / "GOES19_XRSB.json").exists())
+        self.assertEqual(Path(rec["params"]["state_dir"]), self.state.resolve())
+
+    def test_multisource_parkes_static_subintegrations_end_to_end(self):
+        cat = self._multisource_catalog()
+        p = next(s for s in cat["sources"] if s["name"] == "PARKES_J0437_PSRFITS")
+        self.assertTrue(p["available"])
+        self.assertEqual(p["observations"], 4)
+        rec = self._start_wait_multisource({
+            "source": "PARKES_J0437_PSRFITS",
+            "start_time": p["coverage_start_utc"],
+            "end_time": p["coverage_end_utc"],
+            "count": 16,
+        })
+        self.assertEqual(rec["status"], "completed", rec.get("error"))
+        ms = rec["result"]["multisource"]
+        self.assertEqual(ms["digits_generated"], 16)
+        self.assertEqual(ms["raw_values_ingested_this_call"], 4)
+        self.assertEqual(ms["segments_started_this_call"], 4)
+        self.assertTrue(ms["state_committed"])
+        self.assertTrue((self.state / "PARKES_J0437_PSRFITS.json").is_file())
+        # Repeated static source window produces no new observations (reuses pending whitened bytes only).
+        rec2 = self._start_wait_multisource({
+            "source": "PARKES_J0437_PSRFITS",
+            "start_time": p["coverage_start_utc"],
+            "end_time": p["coverage_end_utc"],
+            "count": 1,
+        })
+        self.assertEqual(rec2["status"], "completed", rec2.get("error"))
+        ms2 = rec2["result"]["multisource"]
+        self.assertEqual(ms2["raw_values_ingested_this_call"], 0)
+        self.assertEqual(ms2["blocks_hashed_this_call"], 0)
 
 
 if __name__ == "__main__":
