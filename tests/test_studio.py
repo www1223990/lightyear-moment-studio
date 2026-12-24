@@ -305,6 +305,9 @@ class TestStudioServer(unittest.TestCase):
             "PARKES_J1022_PSRFITS", "ICECUBE_ODF_QT", "NMDB_NAIN", "GOES19_XRSB",
         ])
         self.assertEqual(cat["format"], "dice")
+        self.assertEqual([o["key"] for o in cat["format_options"]],
+                         ["decimal", "dice", "range"])
+        self.assertEqual(cat["default_format"], "dice")
         self.assertEqual(cat["state_dir"], str(self.state.resolve()))
         oulu = next(s for s in cat["sources"] if s["name"] == "NMDB_OULU")
         self.assertTrue(oulu["available"])
@@ -333,6 +336,19 @@ class TestStudioServer(unittest.TestCase):
         self.assertEqual(prev["duplicates_skipped"], 0)
         self.assertGreater(prev["projected_new_blocks"], 0)
         self.assertTrue(prev["estimate_only"])
+        self.assertEqual(prev["out_format"], "dice")
+        # Preview is format-aware for the globally selectable output formats.
+        q_dec = urllib.parse.urlencode({
+            "source": "NMDB_OULU",
+            "start_time": oulu["coverage_start_utc"],
+            "end_time": oulu["coverage_end_utc"],
+            "format": "decimal",
+        })
+        code, body, _ = self._get("/api/multisource/preview?" + q_dec)
+        self.assertEqual(code, 200, body[:300])
+        prev_dec = json.loads(body)
+        self.assertEqual(prev_dec["out_format"], "decimal")
+        self.assertIn("estimated_max_output_values_after", prev_dec)
         self.assertFalse((self.state / "NMDB_OULU.json").exists())
 
         # Validation failures
@@ -348,9 +364,15 @@ class TestStudioServer(unittest.TestCase):
         code, d = self._post("/api/jobs", {"mode": "multisource", "source": "NMDB_OULU",
                                            "start_time": "2026-01-01T00:00:00Z",
                                            "end_time": "2026-01-02T00:00:00Z",
-                                           "count": 8, "format": "decimal"})
+                                           "count": 8, "format": "binary"})
         self.assertEqual(code, 400)
-        self.assertIn("骰子", d["error"])
+        self.assertIn("format", d["error"])
+        code, d = self._post("/api/jobs", {"mode": "multisource", "source": "NMDB_OULU",
+                                           "start_time": "2026-01-01T00:00:00Z",
+                                           "end_time": "2026-01-02T00:00:00Z",
+                                           "count": 8, "format": "range"})
+        self.assertEqual(code, 400)
+        self.assertIn("区间", d["error"])
         # Historical phase4 snapshot must never be used as writable state dir.
         forbidden = resolve_data_root() / "phase4" / "state"
         code, d = self._post("/api/jobs", {"mode": "multisource", "source": "NMDB_OULU",
@@ -364,11 +386,13 @@ class TestStudioServer(unittest.TestCase):
         self.assertEqual(code, 400)
         self.assertIn("phase4", json.loads(body)["error"])
 
-        # UI exposes multi-source controls and honesty notes.
+        # UI exposes unified normal-mode source selector, pulsar submenu, and global format controls.
         code, body, _ = self._get("/")
         html = body.decode("utf-8")
-        for marker in ("multisource", "msSource", "msStartLocal", "stateDir", "多源物理观测"):
+        for marker in ("normalSource", "pulsarSubmenu", "二级选择", "msStartLocal",
+                       "stateDir", "其他物理观测来源", "formatField", "输出格式"):
             self.assertIn(marker, html)
+        self.assertNotIn('<option value="multisource">', html)
 
     def test_multisource_generate_restart_no_duplicate_and_insufficient_guard(self):
         cat = self._multisource_catalog()
@@ -449,6 +473,39 @@ class TestStudioServer(unittest.TestCase):
         prev = json.loads(body)
         self.assertEqual(prev["new_observations"], 0)
         self.assertEqual(prev["duplicates_skipped"], ms1["raw_values_ingested_this_call"])
+
+    def test_multisource_decimal_and_range_formats_end_to_end(self):
+        cat = self._multisource_catalog()
+        oulu = next(s for s in cat["sources"] if s["name"] == "NMDB_OULU")
+        window = {"start_time": oulu["coverage_start_utc"],
+                  "end_time": oulu["coverage_end_utc"], "source": "NMDB_OULU"}
+        rec_dec = self._start_wait_multisource({**window, "count": 24, "format": "decimal"})
+        self.assertEqual(rec_dec["status"], "completed", rec_dec.get("error"))
+        res_dec = rec_dec["result"]
+        self.assertEqual(res_dec["multisource"]["out_format"], "decimal")
+        self.assertEqual(res_dec["multisource"]["digits_generated"], 24)
+        self.assertEqual(len(res_dec["text_preview"].strip()), 24)
+        self.assertTrue(res_dec["text_preview"].strip().isdigit())
+
+        rec_rng = self._start_wait_multisource({
+            **window, "count": 12, "format": "range", "range_min": 10, "range_max": 25,
+        })
+        self.assertEqual(rec_rng["status"], "completed", rec_rng.get("error"))
+        res_rng = rec_rng["result"]
+        ms = res_rng["multisource"]
+        self.assertEqual(ms["out_format"], "range")
+        self.assertEqual(ms["range_min"], 10)
+        self.assertEqual(ms["range_max"], 25)
+        values = [int(v) for v in res_rng["text_preview"].strip().split()]
+        self.assertEqual(len(values), 12)
+        self.assertTrue(all(10 <= v <= 25 for v in values))
+        job_dir = Path(res_rng["job_dir"])
+        prov = json.loads((job_dir / "provenance.json").read_text(encoding="utf-8"))
+        self.assertEqual(prov["job"]["format"], "range")
+        self.assertEqual(prov["job"]["range_min"], 10)
+        self.assertEqual(prov["job"]["range_max"], 25)
+        report = json.loads((job_dir / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["result"]["out_format"], "range")
 
     def test_multisource_goes19_insufficient_does_not_commit_state(self):
         cat = self._multisource_catalog()

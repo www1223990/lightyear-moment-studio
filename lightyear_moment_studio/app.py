@@ -61,6 +61,31 @@ PULSAR_SOURCE_LABELS = {
     "nanshan": "新疆天文台南山 25 m（公开 .FTp 多文件聚合）",
     "ctpa": "国家天文科学数据中心 CTPA DR1（FAST 积分偏振轮廓 .npz）",
 }
+OUTPUT_FORMATS = ("decimal", "dice", "range")
+OUTPUT_FORMAT_LABELS = {
+    "decimal": "十进制数字（0-9）",
+    "dice": "骰子（1-6）",
+    "range": "任意整数区间",
+}
+
+
+def _normalize_output_format(raw_format: Any, raw_range_min: Any, raw_range_max: Any, *,
+                             default: str = "dice") -> tuple[str, Optional[int], Optional[int]]:
+    fmt = str(raw_format or default).strip().lower()
+    if fmt not in OUTPUT_FORMATS:
+        raise ValueError("format 必须是 decimal、dice 或 range")
+    if fmt == "range":
+        if any(isinstance(v, float) and not v.is_integer() for v in (raw_range_min, raw_range_max)):
+            raise ValueError("区间模式需要填写整数下限和上限")
+        try:
+            low = int(raw_range_min)
+            high = int(raw_range_max)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("区间模式需要填写整数下限和上限") from exc
+        if high < low:
+            raise ValueError("区间上限必须大于等于下限")
+        return fmt, low, high
+    return fmt, None, None
 
 
 def _now_utc() -> str:
@@ -109,7 +134,12 @@ def multisource_catalog_payload(*, state_dir: Optional[str] = None,
             "C": "有限可用（保留接入，不作为主力输入）",
         },
         "format": "dice",
-        "format_label": "骰子序列（1-6）",
+        "format_label": OUTPUT_FORMAT_LABELS["dice"],
+        "format_options": [
+            {"key": key, "label": OUTPUT_FORMAT_LABELS[key]}
+            for key in OUTPUT_FORMATS
+        ],
+        "default_format": "dice",
         "state_dir": str(Path(state_dir).expanduser().resolve()) if state_dir else str(_default_multisource_state_dir()),
         "note": (
             "只读取仓库/数据根目录中的真实观测；按真实时间戳或文件+记录身份去重；"
@@ -226,9 +256,8 @@ class JobManager:
             if "结束时间必须" in str(exc):
                 raise
             raise ValueError(f"时间范围无效：{exc}") from exc
-        out_format = str(raw.get("format") or "dice").strip().lower()
-        if out_format != "dice":
-            raise ValueError("多源模式当前固定输出骰子序列（dice，1-6）")
+        out_format, range_min, range_max = _normalize_output_format(
+            raw.get("format"), raw.get("range_min"), raw.get("range_max"), default="dice")
         try:
             count = int(raw.get("count") or 100)
         except Exception as exc:
@@ -259,7 +288,9 @@ class JobManager:
             "start_time": start_text,
             "end_time": end_text,
             "count": count,
-            "format": "dice",
+            "format": out_format,
+            "range_min": range_min,
+            "range_max": range_max,
             "output_dir": output_dir,
             "state_dir": state_dir,
             "data_root": data_root,
@@ -445,7 +476,7 @@ class JobManager:
         base = Path(params["output_dir"]).expanduser().resolve()
         base.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        stem = f"{stamp}_multisource_{params['source']}_{params['count']}"
+        stem = f"{stamp}_multisource_{params['source']}_{params['format']}_{params['count']}"
         candidate = base / stem
         n = 2
         while candidate.exists():
@@ -472,12 +503,14 @@ class JobManager:
             kwargs["icecube_max_events"] = int(params["icecube_max_events"])
         progress({
             "stage": "multisource_generating",
-            "message": "使用未处理的真实新观测进行白化与骰子映射（不重复输入、不补齐）…",
+            "message": f"使用未处理的真实新观测进行白化与 {params['format']} 映射（不重复输入、不补齐）…",
             "percent": 55,
         })
         ms = generate_from_source(
             source, params["start_time"], params["end_time"],
-            count=int(params["count"]), **kwargs,
+            count=int(params["count"]), out_format=params["format"],
+            range_min=params.get("range_min"), range_max=params.get("range_max"),
+            **kwargs,
         )
         progress({"stage": "exporting", "message": "写入结果文件、完整报告与来源参数记录…", "percent": 85})
         job_dir = self._make_multisource_job_dir(params)
@@ -522,7 +555,9 @@ class JobManager:
                 "start_time_utc": ms["start_time_utc"],
                 "end_time_utc": ms["end_time_utc"],
                 "count": int(ms["digits_generated"]),
-                "format": "dice",
+                "format": ms.get("out_format", params["format"]),
+                "range_min": ms.get("range_min"),
+                "range_max": ms.get("range_max"),
                 "output_dir": str(job_dir.parent),
                 "job_dir": str(job_dir),
                 "state_dir": str(params["state_dir"]),
@@ -548,6 +583,9 @@ class JobManager:
                 "state_committed": ms["state_committed"],
                 "output_sha256": ms["output_sha256"],
                 "mapping": ms["mapping"],
+                "out_format": ms.get("out_format", params["format"]),
+                "range_min": ms.get("range_min"),
+                "range_max": ms.get("range_max"),
             },
             "state_file": ms["state_file"],
             "state_after": state_after,
@@ -559,7 +597,7 @@ class JobManager:
                 "physical_entropy_proven": False,
                 "unpredictability_proven": False,
                 "note": (
-                    "输入观测数/物理字节、哈希输出字节与最终骰子数量分别计量，互不替代；"
+                    "输入观测数/物理字节、哈希输出字节与最终输出数量分别计量，互不替代；"
                     "统计表现、物理熵估计与不可预测性证明是三件不同的事。"),
             },
             "outputs": {
@@ -610,6 +648,9 @@ class JobManager:
                 "source_label": spec.label,
                 "start_time_utc": ms["start_time_utc"],
                 "end_time_utc": ms["end_time_utc"],
+                "out_format": ms.get("out_format", params["format"]),
+                "range_min": ms.get("range_min"),
+                "range_max": ms.get("range_max"),
                 "digits_generated": int(ms["digits_generated"]),
                 "text_length": len(text),
                 "output_sha256": ms["output_sha256"],
@@ -638,7 +679,7 @@ class JobManager:
                 "physical_entropy_proven": False,
                 "unpredictability_proven": False,
                 "note": (
-                    "输入观测数/物理字节、哈希输出字节与最终骰子数量分别计量，互不替代；"
+                    "输入观测数/物理字节、哈希输出字节与最终输出数量分别计量，互不替代；"
                     "统计表现、物理熵估计与不可预测性证明是三件不同的事。"),
             },
             "text_preview": text[:200],
@@ -838,10 +879,17 @@ def make_handler(manager: JobManager):
                     max_events = int(raw_max) if raw_max else None
                     if max_events is not None and (max_events <= 0 or max_events > 100_000):
                         raise ValueError("IceCube 最大扫描事件数必须在 1 到 100000 之间")
+                    out_format, range_min, range_max = _normalize_output_format(
+                        (qs.get("format") or ["dice"])[0],
+                        (qs.get("range_min") or [""])[0],
+                        (qs.get("range_max") or [""])[0],
+                        default="dice",
+                    )
                     prev = preview_source_window(
                         source, start_text, end_text,
                         state_dir=state_dir, data_root=data_root,
                         nmdb_mode="original_plus_live", icecube_max_events=max_events,
+                        out_format=out_format, range_min=range_min, range_max=range_max,
                     )
                 except ValueError as exc:
                     self._send_json(400, {"error": str(exc)})
@@ -967,7 +1015,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     print(f"  output dir : {srv.manager.default_output_dir}")
     print(f"  cache dir  : {srv.manager.default_cache_dir}")
     print(f"  state dir  : {srv.manager.default_state_dir}")
-    print("  数据获取    : 联网优先（CSIRO DAP），已验证缓存/本地文件仅作后备；多源模式读取真实本地观测")
+    print("  数据获取    : 脉冲星联网优先（CSIRO / 南山 / CTPA）；其他物理来源读取真实本地观测")
     print("  按 Ctrl+C 停止本地服务")
     print("=" * 78)
     if not args.no_browser:
