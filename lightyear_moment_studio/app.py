@@ -56,12 +56,13 @@ from . import __version__ as STUDIO_VERSION
 ALLOWED_FILES = {"result.txt", "report.json", "provenance.json"}
 DEFAULT_MAX_DOWNLOAD_MB = 286.0
 STUDIO_MAX_MULTISOURCE_COUNT = min(1_000_000, int(MULTISOURCE_MAX_COUNT))
-PULSAR_SOURCES = ("auto", "csiro", "nanshan", "ctpa")
+PULSAR_SOURCES = ("auto", "csiro", "nanshan", "ctpa", "fast")
 PULSAR_SOURCE_LABELS = {
     "auto": "自动（按星表来源顺序）",
     "csiro": "CSIRO DAP（Parkes/ASKAP 原始 PSRFITS）",
     "nanshan": "新疆天文台南山 25 m（公开 .FTp 多文件聚合）",
     "ctpa": "国家天文科学数据中心 CTPA DR1（FAST 积分偏振轮廓 .npz）",
+    "fast": "ScienceDB FAST 单脉冲（J1922+3745，按需下载 1 个 .pazi）",
 }
 OUTPUT_FORMATS = ("decimal", "dice", "range")
 OUTPUT_FORMAT_LABELS = {
@@ -170,6 +171,7 @@ def catalog_payload() -> dict[str, Any]:
                     "csiro": "CSIRO DAP 原始 PSRFITS",
                     "nanshan": "南山 25 m 公开 .FTp 多文件",
                     "ctpa": "CTPA DR1 积分偏振轮廓（无时间轴）",
+                    "fast": "ScienceDB FAST 单脉冲 PSRFITS（按需下载 1 个 .pazi）",
                 }.get(key, key))
             note = "在线获取：" + " → ".join(labels)
         else:
@@ -189,6 +191,7 @@ def catalog_payload() -> dict[str, Any]:
             "sources_with_time_axis": [k for k in online_sources if k != "ctpa"],
             "nanshan_object": e.get("nanshan_object"),
             "ctpa_profile": e.get("ctpa_profile"),
+            "fast_dataset_id": e.get("fast_dataset_id"),
             "acquisition_note": note,
             "coordinate_source": e.get("coordinate_source"),
         })
@@ -202,9 +205,10 @@ def catalog_payload() -> dict[str, Any]:
             for key in PULSAR_SOURCES
         ],
         "note": (
-            "主流程联网查找真实公开观测（CSIRO DAP / 新疆天文台南山 / 国家天文科学数据中心 CTPA）；"
+            "主流程联网查找真实公开观测（CSIRO DAP / 新疆天文台南山 / 国家天文科学数据中心 CTPA / ScienceDB FAST 单脉冲）；"
             "本地仓库文件与下载缓存仅作为辅助后备。CTPA DR1 是处理后积分偏振轮廓，没有时间轴，"
-            "只支持普通生成，不能用于纪念时刻锚定；不编造脉冲星数据、星表或上游来源。"),
+            "只支持普通生成，不能用于纪念时刻锚定；FAST 单脉冲（J1922+3745）每次只按需获取 1 个 .pazi 文件，"
+            "不下载整个数据集；不编造脉冲星数据、星表或上游来源。"),
     }
 
 
@@ -340,7 +344,7 @@ class JobManager:
         pulsar = str(raw.get("pulsar") or "auto").strip() or "auto"
         source = str(raw.get("source") or "auto").strip().lower()
         if source not in PULSAR_SOURCES:
-            raise ValueError("来源必须是 auto、csiro、nanshan 或 ctpa")
+            raise ValueError("来源必须是 auto、csiro、nanshan、ctpa 或 fast")
         if mode == "anniversary" and source == "ctpa":
             raise ValueError("纪念时刻模式需要带时间轴的观测，不能使用 CTPA DR1 积分轮廓；请改用普通生成或选择其他来源")
         anchor_time = raw.get("anchor_time")

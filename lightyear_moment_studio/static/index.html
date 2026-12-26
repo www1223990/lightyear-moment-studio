@@ -185,7 +185,7 @@
               <select id="pulsar" name="pulsar">
                 <option value="auto">自动选择（默认主真实源）</option>
               </select>
-              <div class="hint">主流程联网查找公开真实观测（CSIRO DAP / 新疆天文台南山 / 国家天文科学数据中心 CTPA）；已验证缓存和本地文件只作辅助后备。纪念模式的自动选星会按经纬度计算高度角（不是距离）。</div>
+              <div class="hint">主流程联网查找公开真实观测（CSIRO DAP / 新疆天文台南山 / 国家天文科学数据中心 CTPA / ScienceDB FAST 单脉冲）；已验证缓存和本地文件只作辅助后备。纪念模式的自动选星会按经纬度计算高度角（不是距离）。</div>
             </div>
             <div class="field" id="pulsarSourceField">
               <label for="pulsarSource">观察站 / 在线来源（优先）</label>
@@ -194,8 +194,9 @@
                 <option value="csiro">CSIRO DAP（Parkes/ASKAP 原始 PSRFITS）</option>
                 <option value="nanshan">新疆天文台南山 25 m（公开 .FTp 多文件聚合）</option>
                 <option value="ctpa">国家天文科学数据中心 CTPA DR1（FAST 积分偏振轮廓 .npz）</option>
+                <option value="fast">ScienceDB FAST 单脉冲（J1922+3745，按需下载 1 个 .pazi）</option>
               </select>
-              <div class="hint">CTPA DR1 是处理后积分偏振轮廓、没有时间轴，只支持普通生成；南山聚合多个历史观测文件，也仅用于普通生成。纪念时刻请使用 CSIRO 原始时间序列来源。</div>
+              <div class="hint">CTPA DR1 是处理后积分偏振轮廓、没有时间轴，只支持普通生成；南山聚合多个历史观测文件，也仅用于普通生成。纪念时刻请使用 CSIRO 原始时间序列来源或 FAST 单脉冲（每次仅获取当前选中的 1 个 .pazi 文件，不下载整个数据集）。</div>
             </div>
           </div>
         </div>
@@ -424,12 +425,14 @@
   const SOURCE_KIND_NAMES = {
     csiro: "CSIRO DAP 原始 PSRFITS",
     nanshan: "新疆天文台南山 25 m .FTp（多文件聚合）",
-    ctpa: "CTPA DR1 积分偏振轮廓（处理后，无时间轴）"
+    ctpa: "CTPA DR1 积分偏振轮廓（处理后，无时间轴）",
+    fast: "ScienceDB FAST 单脉冲 PSRFITS（按需下载 1 个文件）"
   };
   const ONLINE_SOURCE_SHORT = {
     csiro: "CSIRO",
     nanshan: "南山",
-    ctpa: "CTPA"
+    ctpa: "CTPA",
+    fast: "FAST单脉冲"
   };
   const FORMAT_LABELS = {
     decimal: "十进制数字（0-9）",
