@@ -100,7 +100,9 @@ class TestStudioOnline(unittest.TestCase):
         for name in ("NMDB_OULU", "NMDB_APTY", "NMDB_NAIN", "GOES18_XRSB", "GOES19_XRSB"):
             self.assertTrue(by_name[name]["online_supported"])
             self.assertEqual(by_name[name]["data_role"], "near_real_time")
-        for name in ("PARKES_J0437_PSRFITS", "PARKES_J1022_PSRFITS", "ICECUBE_ODF_QT"):
+        for name in ("PARKES_J0437_PSRFITS", "PARKES_J1022_PSRFITS",
+                     "ICECUBE_ODF_QT", "ICECUBE_ODF_IC59_RUN115150",
+                     "ICECUBE_ODF_RUN121585"):
             self.assertFalse(by_name[name]["online_supported"])
             self.assertEqual(by_name[name]["data_role"], "archive")
 

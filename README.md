@@ -9,7 +9,7 @@
 - **一个页面完成操作**：选模式、选生成来源、填位数/时间，点“开始生成”即可。
 - **普通模式统一来源菜单（v0.4.0）**：普通生成先选择“生成来源”——脉冲星或 8 个其他真实物理观测来源。只有选择脉冲星时，才展开“具体脉冲星 + 观察站/在线来源”的二级菜单；其他来源直接显示对应观测窗口、状态与只读预览。
 - **普通模式输出格式全局可用（v0.4.0）**：普通模式下所有来源都支持 `十进制 (0-9) / 骰子 (1-6) / 任意整数区间` 三种输出格式；核心多源接口与 Web 预览均已按所选格式计算与计量。纪念时刻仍固定十进制。
-- **其他来源在线刷新最新快照（v0.5.0）**：选择 `NMDB_OULU` / `NMDB_APTY` / `NMDB_NAIN` / `GOES18_XRSB` / `GOES19_XRSB` 时默认勾选“在线获取最新数据”，自动调用公开近实时接口、展示抓取时间/最新观测年龄/上游覆盖范围，并把观测窗口校准到快照覆盖区间；可点击“刷新最新快照”重新获取，也可取消勾选回到本地快照。`PARKES_J0437_PSRFITS` / `PARKES_J1022_PSRFITS` / `ICECUBE_ODF_QT` 明确标为归档来源，在线控件自动禁用并显示归档说明。在线获取失败时直接显示错误并保留本地窗口，**不会**悄悄用本地数据冒充最新数据。
+- **其他来源在线刷新最新快照（v0.5.0）**：选择 `NMDB_OULU` / `NMDB_APTY` / `NMDB_NAIN` / `GOES18_XRSB` / `GOES19_XRSB` 时默认勾选“在线获取最新数据”，自动调用公开近实时接口、展示抓取时间/最新观测年龄/上游覆盖范围，并把观测窗口校准到快照覆盖区间；可点击“刷新最新快照”重新获取，也可取消勾选回到本地快照。`PARKES_J0437_PSRFITS` / `PARKES_J1022_PSRFITS` / `ICECUBE_ODF_QT` / `ICECUBE_ODF_IC59_RUN115150` / `ICECUBE_ODF_RUN121585` 明确标为归档来源，在线控件自动禁用并显示归档说明。在线获取失败时直接显示错误并保留本地窗口，**不会**悄悄用本地数据冒充最新数据。
 - **联网优先与多公开档案（v0.3.0 扩展）**：主流程按星表登记的 `online_sources` 顺序联网查找真实公开观测——CSIRO DAP 原始 PSRFITS、新疆天文台南山 25 m 公开 `.FTp`（多文件聚合）、国家天文科学数据中心 CTPA DR1 FAST 积分偏振轮廓 `.npz`；可在二级菜单选择 `自动 / CSIRO / 南山 / CTPA`。已验证的本地仓库文件或下载缓存只作为辅助后备（也可勾选离线模式）。
 - **星表扩展到 136 颗（v0.3.0）**：2 颗随仓库附带本地真实观测文件 + 8 颗历史参考 + 126 颗经核实的公开在线来源条目（含此前未接入的 J0534+2200 / J2145-0750 / J2124-3358）。CTPA DR1 是频率坍缩、时间积分的处理后偏振轮廓，**没有时间轴**，只支持普通生成；南山聚合多个历史观测文件，纪念时刻模式会明确拒绝而不是伪装成单一锚点观测。
 - **其他物理观测来源**：通过核心 `lightyear_moment.multisource` 统一接口接入 8 个真实来源——A 主力 NMDB OULU/APTY、GOES-18 XRS-B；B 历史 Parkes J0437/J1022、IceCube ODF；C 有限 NMDB NAIN、GOES-19 XRS-B。作为普通模式的来源选项，输出格式全局可选。
@@ -78,7 +78,7 @@ lightyear-moment-studio --version
 
 - **来源分级与数据定位**（只代表工程接入定位，不代表物理熵已证明）：
   - A 主力：`NMDB_OULU`、`NMDB_APTY`、`GOES18_XRSB`（`near_real_time`，支持在线最新快照）；
-  - B 历史真实观测：`PARKES_J0437_PSRFITS`、`PARKES_J1022_PSRFITS`、`ICECUBE_ODF_QT`（`archive`，仅本地/归档）；
+  - B 历史真实观测：`PARKES_J0437_PSRFITS`、`PARKES_J1022_PSRFITS`、`ICECUBE_ODF_QT`、`ICECUBE_ODF_IC59_RUN115150`、`ICECUBE_ODF_RUN121585`（`archive`，仅本地/归档）；
   - C 有限可用：`NMDB_NAIN`、`GOES19_XRSB`（`near_real_time`，支持在线最新快照）。
 - **在线最新快照与本地快照**：在线模式下 NMDB 抓取 `https://www.nmdb.eu/rt/realtime.txt`，GOES 抓取 NOAA SWPC 的 `xrays-1-day.json`（GOES-18 primary / GOES-19 secondary）；核心把原始字节与标准化数据写入不可变缓存（默认 `~/LightyearMoment/multisource_online_cache/`，可用 `online_cache_dir` 或环境变量 `LIGHTYEAR_MULTISOURCE_ONLINE_CACHE_DIR` 覆盖），并附 `online-snapshot/v1` manifest、SHA-256、质量统计与观测年龄。相同内容复用已有快照。网络/解析失败时任务直接报错，不回退本地快照；本地快照模式仍读取核心仓库/`--data-root` 下的真实文件（NMDB CSV、SWPC GOES JSON、Parkes PSRFITS、IceCube ODF），不使用模拟数据。GOES 自动排除电子污染标记、非有限值与非正零值；IceCube 默认扫描前 64 个事件并明确报告扫描上限。
 - **持久状态**：默认 `~/LightyearMoment/multisource_state/<SOURCE>.json`（可用 `--state-dir` 或页面高级选项覆盖）。状态目录**禁止**指向 `phase4` 历史快照目录或其子目录。状态保存 64 位连续计数器、未消费字节、已处理身份集合与分段记录；程序重启后从状态恢复。

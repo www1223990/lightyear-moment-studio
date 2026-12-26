@@ -521,7 +521,7 @@ class JobManager:
         }
         if params.get("data_root"):
             kwargs["data_root"] = params["data_root"]
-        if params.get("icecube_max_events") is not None and source == "ICECUBE_ODF_QT":
+        if params.get("icecube_max_events") is not None and spec.source_class == "event_stream":
             kwargs["icecube_max_events"] = int(params["icecube_max_events"])
         progress({
             "stage": "multisource_generating",

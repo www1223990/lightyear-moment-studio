@@ -727,7 +727,7 @@
     formatRangeQuery(p);
     if (stateDirEl.value.trim()) p.set("state_dir", stateDirEl.value.trim());
     if (dataRootEl.value.trim()) p.set("data_root", dataRootEl.value.trim());
-    if (source === "ICECUBE_ODF_QT" && icecubeMaxEl.value.trim()) {
+    if (String(source).startsWith("ICECUBE_ODF_") && icecubeMaxEl.value.trim()) {
       p.set("icecube_max_events", icecubeMaxEl.value.trim());
     }
     const useOnline = onlineFetchEl.checked && !!currentMsSource() && !!currentMsSource().online_supported;
@@ -853,7 +853,7 @@
     formatField.style.display = "flex";
     stateDirField.style.display = isOther ? "flex" : "none";
     dataRootField.style.display = isOther ? "flex" : "none";
-    icecubeField.style.display = (isOther && selectedSource === "ICECUBE_ODF_QT") ? "flex" : "none";
+    icecubeField.style.display = (isOther && String(selectedSource).startsWith("ICECUBE_ODF_")) ? "flex" : "none";
     startIndexField.style.display = isPulsar ? "flex" : "none";
     cacheDirField.style.display = isPulsar ? "flex" : "none";
     maxDownloadField.style.display = isPulsar ? "flex" : "none";
@@ -1127,7 +1127,7 @@
         showError("位数/数量必须是正整数。"); return;
       }
       const msSource = normalSourceEl.value;
-      if (msSource === "ICECUBE_ODF_QT" && icecubeMaxEl.value.trim()) {
+      if (String(msSource).startsWith("ICECUBE_ODF_") && icecubeMaxEl.value.trim()) {
         const mx = Number(icecubeMaxEl.value);
         if (!Number.isInteger(mx) || mx <= 0) {
           showError("IceCube 最大扫描事件数必须是正整数。"); return;
@@ -1151,7 +1151,7 @@
         payload.range_min = rangeValues.min;
         payload.range_max = rangeValues.max;
       }
-      if (msSource === "ICECUBE_ODF_QT" && icecubeMaxEl.value.trim()) {
+      if (String(msSource).startsWith("ICECUBE_ODF_") && icecubeMaxEl.value.trim()) {
         payload.icecube_max_events = Number(icecubeMaxEl.value);
       }
     } else {

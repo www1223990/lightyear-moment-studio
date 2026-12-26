@@ -302,7 +302,8 @@ class TestStudioServer(unittest.TestCase):
         names = [s["name"] for s in cat["sources"]]
         self.assertEqual(names, [
             "NMDB_OULU", "NMDB_APTY", "GOES18_XRSB", "PARKES_J0437_PSRFITS",
-            "PARKES_J1022_PSRFITS", "ICECUBE_ODF_QT", "NMDB_NAIN", "GOES19_XRSB",
+            "PARKES_J1022_PSRFITS", "ICECUBE_ODF_QT", "ICECUBE_ODF_IC59_RUN115150",
+            "ICECUBE_ODF_RUN121585", "NMDB_NAIN", "GOES19_XRSB",
         ])
         self.assertEqual(cat["format"], "dice")
         self.assertEqual([o["key"] for o in cat["format_options"]],
